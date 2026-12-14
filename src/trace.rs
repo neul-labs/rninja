@@ -260,7 +260,7 @@ impl BuildTrace {
             .filter(|e| e.phase == "X" && e.duration_us.is_some())
             .collect();
 
-        complete_events.sort_by(|a, b| b.duration_us.unwrap_or(0).cmp(&a.duration_us.unwrap_or(0)));
+        complete_events.sort_by_key(|e| std::cmp::Reverse(e.duration_us.unwrap_or(0)));
 
         complete_events
             .iter()
@@ -280,7 +280,7 @@ impl BuildTrace {
             .map(|e| (e.name.clone(), e.duration_us.unwrap_or(0) / 1000))
             .collect();
 
-        slow.sort_by(|a, b| b.1.cmp(&a.1));
+        slow.sort_by_key(|&(_, ms)| std::cmp::Reverse(ms));
         slow
     }
 
