@@ -34,13 +34,31 @@ fn main() -> Result<()> {
 
     let cli = Cli::parse();
 
-    // Handle tool mode (-t)
-    if let Some(tool) = &cli.tool {
-        return run_tool(tool, &cli);
+    let result = if let Some(tool) = &cli.tool {
+        // Handle tool mode (-t)
+        run_tool(tool, &cli)
+    } else {
+        // Normal build mode
+        run_build(&cli)
+    };
+
+    // In --json mode, report fatal errors as a JSON error event too, so a
+    // consumer reading stdout sees why the run stopped. The error is still
+    // returned, so stderr and the exit status are unchanged.
+    if let Err(err) = &result {
+        if cli.json {
+            println!("{}", fatal_error_event(err));
+        }
     }
 
-    // Normal build mode
-    run_build(&cli)
+    result
+}
+
+/// The JSON `error` event line for a fatal error, including its causes.
+fn fatal_error_event(err: &anyhow::Error) -> String {
+    let message = format!("{:#}", err);
+    serde_json::to_string(&output::JsonEvent::Error { message: &message })
+        .expect("serializing a JSON error event cannot fail")
 }
 
 fn run_build(cli: &Cli) -> Result<()> {
@@ -582,4 +600,33 @@ fn expand_variables(input: &str, variables: &HashMap<String, String>) -> String 
     }
 
     result
+}
+
+#[cfg(test)]
+mod fatal_error_tests {
+    use super::*;
+
+    #[test]
+    fn fatal_error_event_is_one_json_error_object() {
+        let err = anyhow::anyhow!("no targets specified and no default target");
+
+        let line = fatal_error_event(&err);
+
+        assert!(!line.contains('\n'));
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["type"], "error");
+        assert_eq!(
+            value["message"],
+            "no targets specified and no default target"
+        );
+    }
+
+    #[test]
+    fn fatal_error_event_includes_the_cause_chain() {
+        let err = anyhow::anyhow!("file not found").context("loading build.ninja");
+
+        let value: serde_json::Value = serde_json::from_str(&fatal_error_event(&err)).unwrap();
+
+        assert_eq!(value["message"], "loading build.ninja: file not found");
+    }
 }
