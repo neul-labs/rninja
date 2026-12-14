@@ -138,7 +138,7 @@ fn run_tool(tool: &str, cli: &Cli) -> Result<()> {
             run_cache_stats(cli.verbose, json)?;
         }
         "cache-gc" => {
-            use crate::admin::{run_cache_gc, GcOptions};
+            use crate::admin::{format_gc_report, run_cache_gc, GcOptions};
             let max_age_days = cli.targets.first().and_then(|s| s.parse().ok());
             let options = GcOptions {
                 dry_run: cli.dry_run,
@@ -146,7 +146,12 @@ fn run_tool(tool: &str, cli: &Cli) -> Result<()> {
                 remove_orphans: true,
                 ..Default::default()
             };
-            run_cache_gc(options, cli.verbose)?;
+            let report = run_cache_gc(options, cli.verbose)?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&report)?);
+            } else {
+                println!("{}", format_gc_report(&report));
+            }
         }
         "cache-health" => {
             use crate::admin::run_cache_health;

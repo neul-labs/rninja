@@ -49,7 +49,10 @@ pub fn run_cache_gc(options: GcOptions, verbose: bool) -> Result<GcReport, ExecE
             "Cache directory does not exist: {}",
             config.cache_dir.display()
         );
-        return Ok(GcReport::default());
+        return Ok(GcReport {
+            dry_run: options.dry_run,
+            ..Default::default()
+        });
     }
 
     let db_path = config.cache_dir.join("index");
@@ -280,4 +283,90 @@ fn evict_lru(db: &sled::Db, bytes_to_free: u64, dry_run: bool) -> Result<(u64, u
     }
 
     Ok((count, freed))
+}
+
+/// Format a short human-readable summary of a garbage collection run.
+pub fn format_gc_report(report: &GcReport) -> String {
+    use crate::admin::cache_stats::format_bytes;
+
+    let (title, verb) = if report.dry_run {
+        ("Cache GC (dry run, nothing removed)", "would remove")
+    } else {
+        ("Cache GC", "removed")
+    };
+    let total_entries = report.expired_entries + report.orphan_blobs + report.evicted_entries;
+    let total_bytes = report.expired_bytes + report.orphan_bytes + report.evicted_bytes;
+
+    format!(
+        "{title}\n  \
+         Expired entries: {} ({})\n  \
+         Orphan blobs:    {} ({})\n  \
+         Evicted entries: {} ({})\n  \
+         Total {verb}: {} items, {}",
+        report.expired_entries,
+        format_bytes(report.expired_bytes),
+        report.orphan_blobs,
+        format_bytes(report.orphan_bytes),
+        report.evicted_entries,
+        format_bytes(report.evicted_bytes),
+        total_entries,
+        format_bytes(total_bytes),
+    )
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn summary_lists_each_category_and_total() {
+        let report = GcReport {
+            expired_entries: 2,
+            expired_bytes: 300,
+            orphan_blobs: 1,
+            orphan_bytes: 2048,
+            evicted_entries: 0,
+            evicted_bytes: 0,
+            dry_run: false,
+        };
+
+        let text = format_gc_report(&report);
+
+        assert!(text.starts_with("Cache GC\n"), "{text}");
+        assert!(text.contains("Expired entries: 2 (300 B)"), "{text}");
+        assert!(text.contains("Orphan blobs:    1 (2.0 KB)"), "{text}");
+        assert!(text.contains("Evicted entries: 0 (0 B)"), "{text}");
+        assert!(text.contains("Total removed: 3 items, 2.3 KB"), "{text}");
+    }
+
+    #[test]
+    fn summary_says_when_it_was_a_dry_run() {
+        let report = GcReport {
+            expired_entries: 1,
+            expired_bytes: 10,
+            dry_run: true,
+            ..Default::default()
+        };
+
+        let text = format_gc_report(&report);
+
+        assert!(text.contains("dry run, nothing removed"), "{text}");
+        assert!(text.contains("Total would remove: 1 items, 10 B"), "{text}");
+    }
+
+    #[test]
+    fn report_serializes_as_one_json_object() {
+        let report = GcReport {
+            orphan_blobs: 4,
+            dry_run: true,
+            ..Default::default()
+        };
+
+        let value: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+
+        assert_eq!(value["orphan_blobs"], 4);
+        assert_eq!(value["dry_run"], true);
+        assert_eq!(value["expired_entries"], 0);
+    }
 }
