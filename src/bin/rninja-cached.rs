@@ -8,6 +8,7 @@ use tracing::{error, info, Level};
 use tracing_subscriber::FmtSubscriber;
 
 // Import server module from the main crate
+use rninja::server::config::resolve_tokens;
 use rninja::server::{run_server, ServerConfig};
 
 #[derive(Parser, Debug)]
@@ -29,6 +30,10 @@ struct Cli {
     /// Authentication tokens (comma-separated)
     #[arg(short = 't', long, value_name = "TOKENS")]
     tokens: Option<String>,
+
+    /// File with one authentication token per line (blank lines and # comments ignored); also RNINJA_SERVER_TOKENS_FILE
+    #[arg(long, value_name = "PATH")]
+    tokens_file: Option<PathBuf>,
 
     /// Maximum storage size (e.g., 10G, 500M)
     #[arg(short = 'm', long, value_name = "SIZE")]
@@ -75,8 +80,27 @@ async fn main() {
     if let Some(storage) = cli.storage {
         config.storage_dir = storage;
     }
-    if let Some(tokens) = cli.tokens {
-        config.auth.tokens = tokens.split(',').map(|s| s.trim().to_string()).collect();
+    // Tokens: --tokens, or RNINJA_SERVER_TOKENS when no config file is used (from_env
+    // read it above), or a tokens file. Giving both an inline and a file form is an error.
+    let inline_tokens = cli.tokens.or_else(|| {
+        if cli.config.is_none() {
+            std::env::var("RNINJA_SERVER_TOKENS").ok()
+        } else {
+            None
+        }
+    });
+    let tokens_file = cli.tokens_file.or_else(|| {
+        std::env::var_os("RNINJA_SERVER_TOKENS_FILE")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    });
+    match resolve_tokens(inline_tokens.as_deref(), tokens_file.as_deref()) {
+        Ok(Some(tokens)) => config.auth.tokens = tokens,
+        Ok(None) => {}
+        Err(e) => {
+            error!("{}", e);
+            std::process::exit(1);
+        }
     }
     if let Some(max_size) = cli.max_size {
         if let Some(bytes) = parse_size(&max_size) {
@@ -87,7 +111,7 @@ async fn main() {
     // Validate configuration
     if config.auth.require_auth && config.auth.tokens.is_empty() {
         error!("Authentication is required but no tokens are configured");
-        error!("Either set RNINJA_SERVER_TOKENS or use --tokens, or disable auth in config");
+        error!("Either set RNINJA_SERVER_TOKENS or use --tokens or --tokens-file, or disable auth in config");
         std::process::exit(1);
     }
 
