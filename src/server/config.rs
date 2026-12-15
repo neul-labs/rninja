@@ -95,6 +95,42 @@ impl ServerConfig {
     }
 }
 
+/// Parse the text of a tokens file: one token per line, surrounding whitespace
+/// trimmed, blank lines and lines starting with `#` ignored.
+pub fn parse_tokens_file(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Work out the authentication tokens from the inline form (`--tokens` or
+/// `RNINJA_SERVER_TOKENS`) and the file form (`--tokens-file` or
+/// `RNINJA_SERVER_TOKENS_FILE`).
+///
+/// Returns `Ok(None)` when neither is set, so tokens from a config file are kept.
+/// Setting both forms is an error, and so is a file that cannot be read.
+pub fn resolve_tokens(
+    inline: Option<&str>,
+    file: Option<&std::path::Path>,
+) -> Result<Option<Vec<String>>, String> {
+    match (inline, file) {
+        (Some(_), Some(_)) => Err(
+            "Set either the inline tokens (--tokens or RNINJA_SERVER_TOKENS) or a tokens file \
+             (--tokens-file or RNINJA_SERVER_TOKENS_FILE), not both"
+                .to_string(),
+        ),
+        (Some(inline), None) => Ok(Some(
+            inline.split(',').map(|s| s.trim().to_string()).collect(),
+        )),
+        (None, Some(path)) => std::fs::read_to_string(path)
+            .map(|text| Some(parse_tokens_file(&text)))
+            .map_err(|e| format!("Failed to read tokens file {}: {}", path.display(), e)),
+        (None, None) => Ok(None),
+    }
+}
+
 /// Authentication configuration
 #[derive(Debug, Clone, Deserialize)]
 pub struct AuthConfig {
@@ -170,6 +206,44 @@ mod tests {
         let config = ServerConfig::default();
         assert_eq!(config.listen_addr, "tcp://0.0.0.0:9999");
         assert!(config.auth.require_auth);
+    }
+
+    #[test]
+    fn test_parse_tokens_file() {
+        let text = "# production tokens\n\n  alpha  \nbeta\r\n   # rotated out\ngamma\n";
+        assert_eq!(parse_tokens_file(text), vec!["alpha", "beta", "gamma"]);
+        assert!(parse_tokens_file("\n# only a comment\n").is_empty());
+    }
+
+    #[test]
+    fn test_resolve_tokens_from_file() {
+        let dir = std::env::temp_dir().join(format!("rninja-tokens-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tokens");
+        std::fs::write(&path, "# comment\none\n\ntwo\n").unwrap();
+        assert_eq!(
+            resolve_tokens(None, Some(&path)),
+            Ok(Some(vec!["one".to_string(), "two".to_string()]))
+        );
+        assert!(resolve_tokens(None, Some(&dir.join("missing")))
+            .unwrap_err()
+            .contains("Failed to read tokens file"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_resolve_tokens_inline_and_none() {
+        assert_eq!(
+            resolve_tokens(Some("a, b"), None),
+            Ok(Some(vec!["a".to_string(), "b".to_string()]))
+        );
+        assert_eq!(resolve_tokens(None, None), Ok(None));
+    }
+
+    #[test]
+    fn test_resolve_tokens_rejects_both_forms() {
+        let err = resolve_tokens(Some("a"), Some(std::path::Path::new("tokens"))).unwrap_err();
+        assert!(err.contains("not both"));
     }
 
     #[test]
