@@ -46,12 +46,21 @@ fn main() -> Result<()> {
         }
     }
 
-    let result = if let Some(tool) = &cli.tool {
-        // Handle tool mode (-t)
-        run_tool(tool, &cli)
-    } else {
-        // Normal build mode
-        run_build(&cli)
+    let result = match cli.warning_request() {
+        Ok(cli::WarningRequest::List) => {
+            print!("{}", cli::warning_flags_list());
+            return Ok(());
+        }
+        Ok(cli::WarningRequest::Run(graph_options)) => {
+            if let Some(tool) = &cli.tool {
+                // Handle tool mode (-t)
+                run_tool(tool, &cli, graph_options)
+            } else {
+                // Normal build mode
+                run_build(&cli, graph_options)
+            }
+        }
+        Err(message) => Err(anyhow::anyhow!(message)),
     };
 
     // In --json mode, report fatal errors as a JSON error event too, so a
@@ -73,7 +82,17 @@ fn fatal_error_event(err: &anyhow::Error) -> String {
         .expect("serializing a JSON error event cannot fail")
 }
 
-fn run_build(cli: &Cli) -> Result<()> {
+/// Build the graph with the options from `-w` and print its warnings to
+/// stderr, in Ninja's format.
+fn load_graph(manifest: &parser::Manifest, options: graph::GraphOptions) -> Result<graph::Graph> {
+    let graph = graph::Graph::from_manifest_with_options(manifest, options)?;
+    for warning in graph.warnings() {
+        eprintln!("ninja: warning: {}", warning);
+    }
+    Ok(graph)
+}
+
+fn run_build(cli: &Cli, graph_options: graph::GraphOptions) -> Result<()> {
     // Change to build directory if specified
     let build_dir = if let Some(dir) = &cli.dir {
         std::env::set_current_dir(dir)?;
@@ -88,7 +107,7 @@ fn run_build(cli: &Cli) -> Result<()> {
     let manifest = parser::parse_file(build_path)?;
 
     // Build the dependency graph
-    let graph = graph::Graph::from_manifest(&manifest)?;
+    let graph = load_graph(&manifest, graph_options)?;
 
     // Determine targets to build
     let targets: Vec<&str> = if cli.targets.is_empty() {
@@ -140,7 +159,7 @@ fn run_build(cli: &Cli) -> Result<()> {
     Ok(())
 }
 
-fn run_tool(tool: &str, cli: &Cli) -> Result<()> {
+fn run_tool(tool: &str, cli: &Cli, graph_options: graph::GraphOptions) -> Result<()> {
     match tool {
         "list" => {
             println!("rninja subtools:");
@@ -194,7 +213,7 @@ fn run_tool(tool: &str, cli: &Cli) -> Result<()> {
             }
             let build_file = cli.file.as_deref().unwrap_or("build.ninja");
             let manifest = parser::parse_file(std::path::Path::new(build_file))?;
-            let graph = graph::Graph::from_manifest(&manifest)?;
+            let graph = load_graph(&manifest, graph_options)?;
 
             let mut removed = 0;
             for output in graph.outputs() {
@@ -240,7 +259,7 @@ fn run_tool(tool: &str, cli: &Cli) -> Result<()> {
             }
             let build_file = cli.file.as_deref().unwrap_or("build.ninja");
             let manifest = parser::parse_file(std::path::Path::new(build_file))?;
-            let graph = graph::Graph::from_manifest(&manifest)?;
+            let graph = load_graph(&manifest, graph_options)?;
 
             let targets: Vec<&str> = if cli.targets.is_empty() {
                 manifest.defaults.iter().map(|s| s.as_str()).collect()
@@ -262,7 +281,7 @@ fn run_tool(tool: &str, cli: &Cli) -> Result<()> {
             }
             let build_file = cli.file.as_deref().unwrap_or("build.ninja");
             let manifest = parser::parse_file(std::path::Path::new(build_file))?;
-            let graph = graph::Graph::from_manifest(&manifest)?;
+            let graph = load_graph(&manifest, graph_options)?;
 
             let targets: Vec<&str> = if cli.targets.is_empty() {
                 manifest.defaults.iter().map(|s| s.as_str()).collect()
@@ -278,7 +297,7 @@ fn run_tool(tool: &str, cli: &Cli) -> Result<()> {
             }
             let build_file = cli.file.as_deref().unwrap_or("build.ninja");
             let manifest = parser::parse_file(std::path::Path::new(build_file))?;
-            let graph = graph::Graph::from_manifest(&manifest)?;
+            let graph = load_graph(&manifest, graph_options)?;
 
             for target in &cli.targets {
                 println!("{}:", target);
@@ -303,7 +322,7 @@ fn run_tool(tool: &str, cli: &Cli) -> Result<()> {
             }
             let build_file = cli.file.as_deref().unwrap_or("build.ninja");
             let manifest = parser::parse_file(std::path::Path::new(build_file))?;
-            let graph = graph::Graph::from_manifest(&manifest)?;
+            let graph = load_graph(&manifest, graph_options)?;
 
             if cli.targets.len() != 2 {
                 anyhow::bail!("path tool requires exactly two targets");
@@ -333,7 +352,7 @@ fn run_tool(tool: &str, cli: &Cli) -> Result<()> {
             }
             let build_file = cli.file.as_deref().unwrap_or("build.ninja");
             let manifest = parser::parse_file(std::path::Path::new(build_file))?;
-            let graph = graph::Graph::from_manifest(&manifest)?;
+            let graph = load_graph(&manifest, graph_options)?;
 
             let targets: Vec<&str> = if cli.targets.is_empty() {
                 graph.outputs()
@@ -358,7 +377,7 @@ fn run_tool(tool: &str, cli: &Cli) -> Result<()> {
             }
             let build_file = cli.file.as_deref().unwrap_or("build.ninja");
             let manifest = parser::parse_file(std::path::Path::new(build_file))?;
-            let graph = graph::Graph::from_manifest(&manifest)?;
+            let graph = load_graph(&manifest, graph_options)?;
 
             let targets: Vec<&str> = if cli.targets.is_empty() {
                 manifest.defaults.iter().map(|s| s.as_str()).collect()
@@ -389,7 +408,7 @@ fn run_tool(tool: &str, cli: &Cli) -> Result<()> {
             }
             let build_file = cli.file.as_deref().unwrap_or("build.ninja");
             let manifest = parser::parse_file(std::path::Path::new(build_file))?;
-            let graph = graph::Graph::from_manifest(&manifest)?;
+            let graph = load_graph(&manifest, graph_options)?;
 
             let cwd = std::env::current_dir()?;
             let mut log = buildlog::BuildLog::open(&cwd);
@@ -421,7 +440,7 @@ fn run_tool(tool: &str, cli: &Cli) -> Result<()> {
             }
             let build_file = cli.file.as_deref().unwrap_or("build.ninja");
             let manifest = parser::parse_file(std::path::Path::new(build_file))?;
-            let graph = graph::Graph::from_manifest(&manifest)?;
+            let graph = load_graph(&manifest, graph_options)?;
 
             let cwd = std::env::current_dir()?;
             let log = buildlog::BuildLog::open(&cwd);

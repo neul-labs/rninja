@@ -16,6 +16,15 @@ fn hash_command(cmd: &str) -> u64 {
     hasher.finish()
 }
 
+/// The items of `list` whose position plus `offset` is not in `positions`
+fn without_positions(list: &[String], offset: usize, positions: &[usize]) -> Vec<String> {
+    list.iter()
+        .enumerate()
+        .filter(|(i, _)| !positions.contains(&(offset + i)))
+        .map(|(_, item)| item.clone())
+        .collect()
+}
+
 /// The build graph - a DAG of nodes representing build targets
 #[derive(Debug)]
 pub struct Graph {
@@ -28,11 +37,37 @@ pub struct Graph {
     variables: HashMap<String, String>,
     /// Pool depths for parallelism limiting
     pools: HashMap<String, usize>,
+    /// Warnings raised while building the graph, for the caller to print
+    warnings: Vec<String>,
+}
+
+/// What to do when two build edges produce the same output (`-w dupbuild=`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DupeEdgeAction {
+    /// Stop with a "multiple rules generate" error (`dupbuild=err`, the default).
+    #[default]
+    Error,
+    /// Warn and keep the first edge that produces the output (`dupbuild=warn`).
+    Warn,
+}
+
+/// Options for building the graph, set by the `-w` flags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GraphOptions {
+    pub dupe_edge_action: DupeEdgeAction,
 }
 
 impl Graph {
-    /// Build a graph from a parsed manifest
+    /// Build a graph from a parsed manifest with the default options
     pub fn from_manifest(manifest: &Manifest) -> Result<Self, GraphError> {
+        Self::from_manifest_with_options(manifest, GraphOptions::default())
+    }
+
+    /// Build a graph from a parsed manifest
+    pub fn from_manifest_with_options(
+        manifest: &Manifest,
+        options: GraphOptions,
+    ) -> Result<Self, GraphError> {
         let mut graph = Self {
             nodes: HashMap::new(),
             rules: manifest.rules.clone(),
@@ -42,10 +77,51 @@ impl Graph {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.depth))
                 .collect(),
+            warnings: Vec::new(),
         };
 
         // First pass: create nodes for all build outputs
         for build in &manifest.builds {
+            // Positions (in all_outputs() order) of outputs that an earlier
+            // edge, or an earlier position in this edge, already produces.
+            let mut seen = HashSet::new();
+            let mut duplicates = Vec::new();
+            for (index, output) in build.all_outputs().enumerate() {
+                if graph.nodes.contains_key(output) || !seen.insert(output) {
+                    if options.dupe_edge_action == DupeEdgeAction::Error {
+                        return Err(GraphError::DuplicateOutput {
+                            output: output.to_string(),
+                        });
+                    }
+                    graph.warnings.push(format!(
+                        "multiple rules generate {}. builds involving this target \
+                         will not be correct; continuing anyway",
+                        output
+                    ));
+                    duplicates.push(index);
+                }
+            }
+
+            // With dupbuild=warn the first edge keeps the output. As in Ninja,
+            // the output is dropped from this edge, so $out no longer names
+            // it; an edge left with no outputs adds no nodes.
+            let trimmed;
+            let build = if duplicates.is_empty() {
+                build
+            } else {
+                let explicit = build.outputs.len();
+                trimmed = Build {
+                    outputs: without_positions(&build.outputs, 0, &duplicates),
+                    implicit_outputs: without_positions(
+                        &build.implicit_outputs,
+                        explicit,
+                        &duplicates,
+                    ),
+                    ..build.clone()
+                };
+                &trimmed
+            };
+
             let rule = manifest.rules.get(&build.rule);
             let command = graph.expand_command(build, rule);
             let description = graph.expand_description(build, rule);
@@ -54,12 +130,6 @@ impl Graph {
             let command_hash = command.as_ref().map(|c| hash_command(c)).unwrap_or(0);
 
             for output in build.all_outputs() {
-                if graph.nodes.contains_key(output) {
-                    return Err(GraphError::DuplicateOutput {
-                        output: output.to_string(),
-                    });
-                }
-
                 let node = Node {
                     path: output.to_string(),
                     command: command.clone(),
@@ -119,6 +189,12 @@ impl Graph {
     /// Get a node by path
     pub fn get_node(&self, path: &str) -> Option<&Node> {
         self.nodes.get(path)
+    }
+
+    /// Warnings raised while building the graph, such as duplicate outputs
+    /// under `-w dupbuild=warn`, in manifest order
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// Get all nodes
@@ -470,5 +546,110 @@ build c: cc a
         let manifest = parser::parse(content).unwrap();
         let result = Graph::from_manifest(&manifest);
         assert!(matches!(result, Err(GraphError::Cycle { .. })));
+    }
+
+    /// Two edges produce `a`; the second also produces `b`.
+    const DUPLICATE_OUTPUT: &str = r#"
+rule first
+    command = echo first $out
+rule second
+    command = echo second $out
+
+build a: first x
+build a b: second y
+"#;
+
+    fn warn_on_duplicates() -> GraphOptions {
+        GraphOptions {
+            dupe_edge_action: DupeEdgeAction::Warn,
+        }
+    }
+
+    #[test]
+    fn duplicate_output_is_an_error_by_default() {
+        let manifest = parser::parse(DUPLICATE_OUTPUT).unwrap();
+        for result in [
+            Graph::from_manifest(&manifest),
+            Graph::from_manifest_with_options(&manifest, GraphOptions::default()),
+        ] {
+            assert!(
+                matches!(&result, Err(GraphError::DuplicateOutput { output }) if output == "a"),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dupbuild_warn_keeps_the_first_edge_for_a_duplicate_output() {
+        let manifest = parser::parse(DUPLICATE_OUTPUT).unwrap();
+        let graph = Graph::from_manifest_with_options(&manifest, warn_on_duplicates()).unwrap();
+
+        let a = graph.get_node("a").unwrap();
+        assert_eq!(a.command.as_deref(), Some("echo first a"));
+        assert_eq!(a.rule, "first");
+        assert_eq!(a.deps, vec!["x"]);
+
+        // The second edge still builds `b`, and its $out no longer names `a`.
+        let b = graph.get_node("b").unwrap();
+        assert_eq!(b.command.as_deref(), Some("echo second b"));
+        assert_eq!(b.deps, vec!["y"]);
+
+        assert_eq!(
+            graph.warnings(),
+            [
+                "multiple rules generate a. builds involving this target will not be \
+              correct; continuing anyway"
+            ]
+        );
+    }
+
+    #[test]
+    fn dupbuild_warn_drops_an_edge_whose_outputs_are_all_taken() {
+        let content = r#"
+rule first
+    command = echo first $out
+rule second
+    command = echo second $out
+
+build a c: first x
+build c a: second y
+"#;
+        let manifest = parser::parse(content).unwrap();
+        let graph = Graph::from_manifest_with_options(&manifest, warn_on_duplicates()).unwrap();
+
+        assert_eq!(graph.get_node("a").unwrap().rule, "first");
+        assert_eq!(
+            graph.get_node("c").unwrap().command.as_deref(),
+            Some("echo first a c")
+        );
+        // `y` was only an input of the dropped edge, so it is not in the graph.
+        assert!(graph.get_node("y").is_none());
+        assert_eq!(graph.warnings().len(), 2);
+    }
+
+    #[test]
+    fn dupbuild_warn_drops_a_duplicate_implicit_output() {
+        let mut manifest =
+            parser::parse("rule r\n    command = echo $out\nbuild a: r x\nbuild b: r y\n").unwrap();
+        manifest.builds[0].implicit_outputs = vec!["a.d".to_string()];
+        manifest.builds[1].implicit_outputs = vec!["a.d".to_string(), "b.d".to_string()];
+
+        let graph = Graph::from_manifest_with_options(&manifest, warn_on_duplicates()).unwrap();
+
+        assert_eq!(graph.get_node("a.d").unwrap().deps, vec!["x"]);
+        assert_eq!(graph.get_node("b.d").unwrap().deps, vec!["y"]);
+        assert_eq!(
+            graph.get_node("b").unwrap().command.as_deref(),
+            Some("echo b")
+        );
+        assert_eq!(graph.warnings().len(), 1);
+        assert!(graph.warnings()[0].starts_with("multiple rules generate a.d."));
+    }
+
+    #[test]
+    fn graph_without_duplicates_has_no_warnings() {
+        let manifest = parser::parse("rule cc\n    command = cc\nbuild a: cc b\n").unwrap();
+        let graph = Graph::from_manifest_with_options(&manifest, warn_on_duplicates()).unwrap();
+        assert!(graph.warnings().is_empty());
     }
 }
