@@ -34,6 +34,18 @@ fn main() -> Result<()> {
 
     let cli = Cli::parse();
 
+    match cli.debug_request() {
+        Ok(cli::DebugRequest::List) => {
+            print!("{}", cli::debug_modes_list());
+            return Ok(());
+        }
+        Ok(cli::DebugRequest::Run) => {}
+        Err(message) => {
+            eprintln!("rninja: fatal: {}", message);
+            std::process::exit(1);
+        }
+    }
+
     let result = if let Some(tool) = &cli.tool {
         // Handle tool mode (-t)
         run_tool(tool, &cli)
