@@ -43,19 +43,24 @@ pub struct GcReport {
 /// Run cache garbage collection
 pub fn run_cache_gc(options: GcOptions, verbose: bool) -> Result<GcReport, ExecError> {
     let config = CacheConfig::from_env();
+    gc_cache_dir(&config.cache_dir, options, verbose)
+}
 
-    if !config.cache_dir.exists() {
-        eprintln!(
-            "Cache directory does not exist: {}",
-            config.cache_dir.display()
-        );
+/// Run cache garbage collection on the cache rooted at `cache_dir`.
+fn gc_cache_dir(
+    cache_dir: &std::path::Path,
+    options: GcOptions,
+    verbose: bool,
+) -> Result<GcReport, ExecError> {
+    if !cache_dir.exists() {
+        eprintln!("Cache directory does not exist: {}", cache_dir.display());
         return Ok(GcReport {
             dry_run: options.dry_run,
             ..Default::default()
         });
     }
 
-    let db_path = config.cache_dir.join("index");
+    let db_path = cache_dir.join("index");
     let db = sled::open(&db_path).map_err(|e| {
         ExecError::SpawnError(std::io::Error::other(format!(
             "failed to open cache db: {}",
@@ -133,7 +138,7 @@ pub fn run_cache_gc(options: GcOptions, verbose: bool) -> Result<GcReport, ExecE
 
     // Phase 2: Find orphaned blobs
     if options.remove_orphans {
-        let blobs_dir = config.cache_dir.join("blobs");
+        let blobs_dir = cache_dir.join("blobs");
         if blobs_dir.exists() {
             let orphans = find_orphan_blobs(&blobs_dir, &referenced_hashes);
 
@@ -154,7 +159,7 @@ pub fn run_cache_gc(options: GcOptions, verbose: bool) -> Result<GcReport, ExecE
 
     // Phase 3: LRU eviction if over max size
     if let Some(max_size) = options.max_size_bytes {
-        let current_size = calculate_cache_size(&config.cache_dir);
+        let current_size = calculate_cache_size(cache_dir);
         if current_size > max_size {
             let to_free = current_size - max_size;
             let evicted = evict_lru(&db, to_free, options.dry_run)?;
@@ -368,5 +373,224 @@ mod report_tests {
         assert_eq!(value["orphan_blobs"], 4);
         assert_eq!(value["dry_run"], true);
         assert_eq!(value["expired_entries"], 0);
+    }
+}
+
+#[cfg(test)]
+mod gc_tests {
+    use super::*;
+    use std::path::Path;
+    use tempfile::TempDir;
+
+    const DAY: u64 = 86400;
+
+    fn entry(hash: &str, age_days: u64) -> CacheEntry {
+        CacheEntry {
+            command: format!("cc -o out-{hash}"),
+            outputs: vec![(PathBuf::from(format!("out-{hash}")), hash.to_string())],
+            created: SystemTime::now() - Duration::from_secs(age_days * DAY),
+        }
+    }
+
+    fn write_blob(cache_dir: &Path, hash: &str, size: usize) {
+        let dir = cache_dir.join("blobs").join(&hash[..2]);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(hash), vec![b'x'; size]).unwrap();
+    }
+
+    fn blob_exists(cache_dir: &Path, hash: &str) -> bool {
+        cache_dir.join("blobs").join(&hash[..2]).join(hash).exists()
+    }
+
+    /// A cache with two fresh entries, one 30-day-old entry, their three
+    /// blobs and one orphan blob that no entry references.
+    fn sample_cache() -> TempDir {
+        let tmp = TempDir::new().unwrap();
+        let db = sled::open(tmp.path().join("index")).unwrap();
+        for (key, hash, age) in [
+            ("fresh1", "aa11", 1),
+            ("fresh2", "bb22", 2),
+            ("old", "cc33", 30),
+        ] {
+            db.insert(key, entry(hash, age).serialize().unwrap())
+                .unwrap();
+            write_blob(tmp.path(), hash, 10);
+        }
+        db.flush().unwrap();
+        drop(db);
+        write_blob(tmp.path(), "dd44", 25);
+        tmp
+    }
+
+    fn keys(cache_dir: &Path) -> Vec<String> {
+        let db = sled::open(cache_dir.join("index")).unwrap();
+        db.iter()
+            .keys()
+            .map(|k| String::from_utf8(k.unwrap().to_vec()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn expired_entries_are_removed_and_newer_ones_kept() {
+        let cache = sample_cache();
+        let options = GcOptions {
+            max_age_days: Some(7),
+            ..Default::default()
+        };
+
+        let report = gc_cache_dir(cache.path(), options, false).unwrap();
+
+        assert_eq!(report.expired_entries, 1);
+        assert!(report.expired_bytes > 0);
+        assert_eq!(keys(cache.path()), vec!["fresh1", "fresh2"]);
+        // Orphans are left alone unless remove_orphans is set.
+        assert_eq!(report.orphan_blobs, 0);
+        assert!(blob_exists(cache.path(), "dd44"));
+    }
+
+    #[test]
+    fn orphan_blobs_are_removed_when_requested() {
+        let cache = sample_cache();
+        let options = GcOptions {
+            remove_orphans: true,
+            ..Default::default()
+        };
+
+        let report = gc_cache_dir(cache.path(), options, false).unwrap();
+
+        assert_eq!(report.orphan_blobs, 1);
+        assert_eq!(report.orphan_bytes, 25);
+        assert!(!blob_exists(cache.path(), "dd44"));
+        for hash in ["aa11", "bb22", "cc33"] {
+            assert!(blob_exists(cache.path(), hash), "{hash} was removed");
+        }
+        assert_eq!(keys(cache.path()).len(), 3);
+    }
+
+    #[test]
+    fn blobs_of_expired_entries_become_orphans() {
+        let cache = sample_cache();
+        let options = GcOptions {
+            max_age_days: Some(7),
+            remove_orphans: true,
+            ..Default::default()
+        };
+
+        let report = gc_cache_dir(cache.path(), options, false).unwrap();
+
+        assert_eq!(report.expired_entries, 1);
+        assert_eq!(report.orphan_blobs, 2);
+        assert!(!blob_exists(cache.path(), "cc33"));
+        assert!(!blob_exists(cache.path(), "dd44"));
+        assert!(blob_exists(cache.path(), "aa11"));
+        assert!(blob_exists(cache.path(), "bb22"));
+    }
+
+    #[test]
+    fn dry_run_reports_the_same_counts_but_deletes_nothing() {
+        let options = GcOptions {
+            max_age_days: Some(7),
+            remove_orphans: true,
+            ..Default::default()
+        };
+
+        let cache = sample_cache();
+        let dry = gc_cache_dir(
+            cache.path(),
+            GcOptions {
+                dry_run: true,
+                ..options.clone()
+            },
+            false,
+        )
+        .unwrap();
+
+        assert!(dry.dry_run);
+        assert_eq!(keys(cache.path()).len(), 3);
+        for hash in ["aa11", "bb22", "cc33", "dd44"] {
+            assert!(blob_exists(cache.path(), hash), "dry run removed {hash}");
+        }
+
+        let real = gc_cache_dir(cache.path(), options, false).unwrap();
+        assert!(!real.dry_run);
+        assert_eq!(dry.expired_entries, real.expired_entries);
+        assert_eq!(dry.expired_bytes, real.expired_bytes);
+        assert_eq!(dry.orphan_blobs, real.orphan_blobs);
+        assert_eq!(dry.orphan_bytes, real.orphan_bytes);
+    }
+
+    #[test]
+    fn evict_lru_removes_oldest_entries_first() {
+        let tmp = TempDir::new().unwrap();
+        let db = sled::open(tmp.path().join("index")).unwrap();
+        // Same-length commands, so every serialized entry has the same size.
+        for (key, hash, age) in [("mid", "bb22", 5), ("new", "cc33", 1), ("old", "aa11", 9)] {
+            db.insert(key, entry(hash, age).serialize().unwrap())
+                .unwrap();
+        }
+        let one_entry = db.get("old").unwrap().unwrap().len() as u64;
+
+        // Freeing one entry's worth removes only the oldest.
+        assert_eq!(evict_lru(&db, one_entry, false).unwrap(), (1, one_entry));
+        assert!(db.get("old").unwrap().is_none());
+        assert!(db.get("mid").unwrap().is_some());
+
+        // A little more than one entry's worth removes the next two oldest.
+        assert_eq!(
+            evict_lru(&db, one_entry + 1, false).unwrap(),
+            (2, 2 * one_entry)
+        );
+        assert!(db.get("mid").unwrap().is_none());
+        assert!(db.get("new").unwrap().is_none());
+    }
+
+    #[test]
+    fn evict_lru_dry_run_keeps_entries() {
+        let tmp = TempDir::new().unwrap();
+        let db = sled::open(tmp.path().join("index")).unwrap();
+        db.insert("old", entry("aa11", 9).serialize().unwrap())
+            .unwrap();
+        db.insert("new", entry("bb22", 1).serialize().unwrap())
+            .unwrap();
+
+        let (count, freed) = evict_lru(&db, u64::MAX, true).unwrap();
+
+        assert_eq!(count, 2);
+        assert!(freed > 0);
+        assert_eq!(db.len(), 2);
+    }
+
+    #[test]
+    fn max_size_evicts_entries_when_cache_is_too_big() {
+        let cache = sample_cache();
+        let options = GcOptions {
+            max_size_bytes: Some(1),
+            ..Default::default()
+        };
+
+        let report = gc_cache_dir(cache.path(), options, false).unwrap();
+
+        assert!(report.evicted_entries > 0);
+        assert!(report.evicted_bytes > 0);
+        assert_eq!(keys(cache.path()).len() as u64, 3 - report.evicted_entries);
+    }
+
+    #[test]
+    fn missing_cache_dir_is_not_an_error() {
+        let tmp = TempDir::new().unwrap();
+        let report = gc_cache_dir(
+            &tmp.path().join("nope"),
+            GcOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+        assert!(report.dry_run);
+        assert_eq!(
+            report.expired_entries + report.orphan_blobs + report.evicted_entries,
+            0
+        );
     }
 }
