@@ -738,16 +738,18 @@ For remote cache over untrusted networks, use TLS via reverse proxy:
 
 ```nginx
 # nginx.conf
-server {
-    listen 443 ssl;
-    server_name cache.example.com;
+# nginx stream module: rninja-cached speaks nng over TCP, not HTTP.
+# The client has no TLS support, so each client needs a local TLS client
+# proxy (for example stunnel) or a VPN.
+stream {
+    server {
+        listen 9999 ssl;
+        server_name cache.example.com;
 
-    ssl_certificate /etc/ssl/certs/cache.crt;
-    ssl_certificate_key /etc/ssl/private/cache.key;
+        ssl_certificate /etc/ssl/certs/cache.crt;
+        ssl_certificate_key /etc/ssl/private/cache.key;
 
-    location / {
-        proxy_pass http://localhost:9999;
-        proxy_set_header Host $host;
+        proxy_pass localhost:9999;
     }
 }
 ```

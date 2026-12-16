@@ -223,25 +223,19 @@ sudo ufw allow from 10.0.0.0/8 to any port 9999
 Use a reverse proxy for TLS:
 
 ```nginx
-server {
-    listen 443 ssl;
-    server_name cache.example.com;
+# nginx stream module: rninja-cached speaks nng over TCP, not HTTP
+stream {
+    server {
+        listen 9999 ssl;
+        ssl_certificate /etc/ssl/certs/cache.crt;
+        ssl_certificate_key /etc/ssl/private/cache.key;
 
-    ssl_certificate /etc/ssl/certs/cache.crt;
-    ssl_certificate_key /etc/ssl/private/cache.key;
-
-    location / {
-        proxy_pass http://127.0.0.1:9999;
+        proxy_pass 127.0.0.1:9999;
     }
 }
 ```
 
-Clients use HTTPS endpoint (via proxy):
-
-```bash
-# Note: Direct TLS not yet supported
-# Use reverse proxy for encryption
-```
+The client has no TLS support, so it cannot dial the TLS port directly. Run a local TLS client proxy (for example stunnel) on each client and point `RNINJA_CACHE_REMOTE_SERVER` at it, or use a VPN. See the [deployment guide](deployment.md#reverse-proxy-with-tls).
 
 ### Audit Logging
 

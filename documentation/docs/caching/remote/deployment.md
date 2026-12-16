@@ -111,11 +111,13 @@ sudo systemctl status rninja-cached
 ### Dockerfile
 
 ```dockerfile title="Dockerfile"
-FROM rust:1.75-slim as builder
-RUN cargo install rninja
+FROM rust:1.75 as builder
+WORKDIR /build
+COPY . .
+RUN cargo build --release --bin rninja-cached
 
 FROM debian:bookworm-slim
-COPY --from=builder /usr/local/cargo/bin/rninja-cached /usr/local/bin/
+COPY --from=builder /build/target/release/rninja-cached /usr/local/bin/
 
 VOLUME /data
 EXPOSE 9999
@@ -181,7 +183,7 @@ spec:
     spec:
       containers:
         - name: rninja-cached
-          image: neullabs/rninja-cached:latest
+          image: rninja-cached:local  # built locally; no published image
           ports:
             - containerPort: 9999
           env:
@@ -251,29 +253,25 @@ kubectl create secret generic rninja-cache-secrets \
 
 ### Nginx Configuration
 
-```nginx title="/etc/nginx/sites-available/rninja-cache"
-upstream rninja_cache {
-    server 127.0.0.1:9999;
-}
+```nginx title="/etc/nginx/nginx.conf"
+# nginx with the stream module (TCP proxying). rninja-cached speaks nng over
+# TCP, not HTTP, so an http proxy_pass cannot forward it.
+stream {
+    upstream rninja_cache {
+        server 127.0.0.1:9999;
+    }
 
-server {
-    listen 443 ssl;
-    server_name cache.example.com;
+    server {
+        listen 9999 ssl;
+        ssl_certificate /etc/ssl/certs/cache.example.com.crt;
+        ssl_certificate_key /etc/ssl/private/cache.example.com.key;
 
-    ssl_certificate /etc/ssl/certs/cache.example.com.crt;
-    ssl_certificate_key /etc/ssl/private/cache.example.com.key;
-
-    location / {
-        proxy_pass http://rninja_cache;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_connect_timeout 60s;
-        proxy_read_timeout 300s;
-        client_max_body_size 100M;
+        proxy_pass rninja_cache;
     }
 }
 ```
+
+Clients cannot connect to a TLS listener directly, because the client has no TLS support. Terminate TLS with a local proxy on each client (for example stunnel) and point `RNINJA_CACHE_REMOTE_SERVER` at it, or use a VPN such as WireGuard.
 
 ## Monitoring
 
@@ -284,17 +282,8 @@ server {
 nc -zv cache.example.com 9999
 ```
 
-### Prometheus Metrics
-
-(Coming in future version)
-
-```yaml
-# prometheus.yml
-scrape_configs:
-  - job_name: 'rninja-cache'
-    static_configs:
-      - targets: ['cache.example.com:9998']
-```
+`rninja-cached` has no HTTP endpoints, so there is no `/metrics` endpoint to scrape.
+Use the server logs (`journalctl -u rninja-cached`) and `rninja -t cache-stats` on clients.
 
 ## Backup Strategy
 
@@ -401,6 +390,6 @@ free -h
 # Check usage
 df -h /var/lib/rninja-cache
 
-# Run GC (if implemented)
-# Or reduce max_size and restart
+# Once storage reaches --max-size the server refuses new entries.
+# Free space, raise --max-size, or set an entry lifetime (RNINJA_SERVER_ENTRY_TTL).
 ```

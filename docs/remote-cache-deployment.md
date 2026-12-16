@@ -133,8 +133,9 @@ If the server address and token are both set and no mode is given, the mode beco
 
 ### Configuration File
 
-The `[cache]` table of `~/.config/rninja/config.toml` controls the mode and the local cache. The
-remote server address and token are read from the environment variables above only.
+Builds read the cache settings from environment variables only, so the mode is set
+with `RNINJA_CACHE_MODE`. `rninja -t config` shows the `[cache]` table of
+`~/.config/rninja/config.toml`, but builds do not apply it.
 
 ```toml
 [cache]
