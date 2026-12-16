@@ -187,22 +187,12 @@ max_age_days = 30
 #
 # Remote Cache Settings
 #
-[cache.remote]
-# Enable remote cache
-enabled = false
-
-# Cache mode: "local", "remote", "auto"
-mode = "auto"
-
-# The remote server address and token are not read from this file.
-# Set them with environment variables:
+# The remote cache is configured with environment variables, not with this file:
+#   RNINJA_CACHE_MODE=auto            # "local", "remote", or "auto"
 #   RNINJA_CACHE_REMOTE_SERVER=tcp://cache.example.com:9999
 #   RNINJA_CACHE_TOKEN=your-secret-token
-
-# Timeouts and retries
-timeout_ms = 5000
-retry_count = 3
-retry_delay_ms = 1000
+#   RNINJA_CACHE_CONNECT_TIMEOUT=5    # seconds
+#   RNINJA_CACHE_REQUEST_TIMEOUT=30   # seconds
 
 #
 # Logging Settings
@@ -425,21 +415,17 @@ rninja -t cache-stats
 Output:
 ```
 Cache Statistics:
-  Mode: auto
-  Local cache:
-    Directory: /home/user/.cache/rninja
-    Size: 2.3 GB / 10 GB (23%)
-    Entries: 12,345
-    Hits: 8,234
-    Misses: 4,111
-    Hit rate: 66.7%
-  Remote cache:
-    Server: cache.internal:9999
-    Status: connected
-    Hits: 2,456
-    Misses: 1,234
-    Avg latency: 12ms
-  Combined hit rate: 78.5%
+  Location:      /home/user/.cache/rninja
+  Index entries: 12345
+  Index size:    4.1 MB
+  Blob count:    12345
+  Blob size:     2.3 GB
+
+  Age distribution:
+    < 1 hour:  120 entries (30.5 MB)
+    < 1 day:   3400 entries (640.2 MB)
+    < 1 week:  6100 entries (1.1 GB)
+    > 1 week:  2725 entries (560.0 MB)
 ```
 
 ### Garbage Collection
@@ -460,15 +446,13 @@ rninja -t cache-health
 
 Output:
 ```
-Cache Health:
-  Local: OK
-    - Directory writable: yes
-    - Disk space: 50 GB available
-    - Database: healthy
-  Remote: OK
-    - Connection: established
-    - Latency: 8ms
-    - Server version: 0.1.1
+Cache Health Check:
+  [PASS] directory_access: Directory accessible: /home/user/.cache/rninja
+  [PASS] sled_database: 12345 entries, no corruption detected
+  [PASS] blob_store: 10/10 sampled blobs verified
+  [PASS] disk_space: Disk space available
+
+Overall: HEALTHY
 ```
 
 ### Cache Invalidation
@@ -700,16 +684,13 @@ max_age_days = 14     # Keep 2 weeks
 
 ### Remote Cache Tuning
 
-```toml
-[cache.remote]
-# Increase timeout for slow networks
-timeout_ms = 10000
+```bash
+# Increase timeouts for slow networks (seconds)
+export RNINJA_CACHE_CONNECT_TIMEOUT=10
+export RNINJA_CACHE_REQUEST_TIMEOUT=60
 
-# More retries for unreliable connections
-retry_count = 5
-
-# Use auto mode for resilience
-mode = "auto"
+# Use auto mode to fall back to the local cache when the server is unavailable
+export RNINJA_CACHE_MODE=auto
 ```
 
 ### Daemon Tuning

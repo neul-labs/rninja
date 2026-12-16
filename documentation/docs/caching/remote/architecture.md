@@ -45,8 +45,7 @@ The cache server (`rninja-cached`) provides:
 - **Artifact storage**: Content-addressed blob storage
 - **Index management**: Fast key-value lookups
 - **Authentication**: Token-based access control
-- **Rate limiting**: Protects against overload
-- **Garbage collection**: Automatic cleanup
+- **Entry expiry**: Optional, through `entry_ttl_secs` or `RNINJA_SERVER_ENTRY_TTL`
 
 ### Client Integration
 
@@ -195,7 +194,6 @@ Options:
 
 - Crash recovery (sled durability)
 - Automatic index repair
-- Health check endpoint
 
 ## Scaling Considerations
 
