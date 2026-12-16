@@ -247,6 +247,25 @@ mod tests {
     }
 
     #[test]
+    fn test_documented_config_file_parses() {
+        // The example config in docs/remote-cache-deployment.md must stay valid.
+        let doc = include_str!("../../docs/remote-cache-deployment.md").replace("\r\n", "\n");
+        let start = doc
+            .find("```toml\nlisten_addr")
+            .expect("config example in guide");
+        let body = &doc[start + "```toml\n".len()..];
+        let toml_text = &body[..body.find("```").unwrap()];
+        let config: ServerConfig = toml::from_str(toml_text).unwrap();
+        assert_eq!(config.listen_addr, "tcp://0.0.0.0:9999");
+        assert_eq!(config.storage_dir, PathBuf::from("/var/cache/rninja"));
+        assert_eq!(config.max_storage_size, Some(10737418240));
+        assert_eq!(config.max_connections, 100);
+        assert_eq!(config.entry_ttl_secs, Some(2592000));
+        assert!(config.auth.require_auth);
+        assert_eq!(config.auth.tokens, vec!["your-secret-token"]);
+    }
+
+    #[test]
     fn test_parse_size() {
         assert_eq!(parse_size("1024"), Ok(1024));
         assert_eq!(parse_size("1K"), Ok(1024));
