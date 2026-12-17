@@ -160,12 +160,18 @@ rninja --daemon-socket /tmp/my-rninja.sock
 
 ### Other Options
 
-#### `-w, --log <FILE>`
+#### `-w <FLAG>`
 
-Write build log to FILE. (Experimental)
+Adjust warnings, as in Ninja. Can be repeated. `-w list` prints the supported flags.
+
+| Flag | Effect |
+|------|--------|
+| `dupbuild=err` | Two build edges that produce the same output are an error (default) |
+| `dupbuild=warn` | Print a warning and keep the first edge for that output |
+| `phonycycle=err` | A phony target that names itself is a dependency cycle (always the case in rninja) |
 
 ```bash
-rninja -w build.log
+rninja -w dupbuild=warn
 ```
 
 #### `--version`
@@ -313,7 +319,7 @@ rninja supports all standard Ninja flags:
 | `-t TOOL` | :material-check: Yes |
 | `-d MODE` | :material-check: Yes |
 | `-v` | :material-check: Yes |
-| `-w` | :material-check: Yes (experimental) |
+| `-w FLAG` | :material-check: Yes (`dupbuild={err,warn}`, `phonycycle=err`) |
 
 ## Additional rninja Flags
 

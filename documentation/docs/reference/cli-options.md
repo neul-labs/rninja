@@ -158,14 +158,16 @@ rninja -d stats
 
 | Flag | Description |
 |------|-------------|
-| `dupbuild=warn` | Warn on duplicate rules |
-| `dupbuild=err` | Error on duplicate rules |
-| `phonycycle=warn` | Warn on phony cycles |
-| `phonycycle=err` | Error on phony cycles |
+| `dupbuild=err` | Error on duplicate rules (default) |
+| `dupbuild=warn` | Warn on duplicate rules and keep the first one |
+| `phonycycle=err` | Error on phony cycles (always the case in rninja) |
+| `list` | List the supported flags |
+
+`-w` can be repeated. An unknown flag is an error. `phonycycle=warn` is not supported.
 
 ```bash
-# Treat duplicate builds as errors
-rninja -w dupbuild=err
+# Warn about duplicate builds instead of failing
+rninja -w dupbuild=warn
 ```
 
 ## Option Combinations

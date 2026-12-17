@@ -1,5 +1,7 @@
 use clap::Parser;
 
+use crate::graph::{DupeEdgeAction, GraphOptions};
+
 /// rninja - a drop-in replacement for Ninja with caching
 #[derive(Parser, Debug)]
 #[command(name = "rninja", version, about)]
@@ -45,9 +47,9 @@ pub struct Cli {
     #[arg(short = 't', long = "tool", value_name = "TOOL")]
     pub tool: Option<String>,
 
-    /// Write a build log to FILE (experimental)
-    #[arg(short = 'w', long = "log", value_name = "FILE")]
-    pub log: Option<String>,
+    /// Adjust warnings, can be repeated (use -w list to list flags)
+    #[arg(short = 'w', value_name = "FLAG")]
+    pub warnings: Vec<String>,
 
     /// Write Chrome trace output to FILE
     #[arg(long = "trace", value_name = "FILE")]
@@ -112,6 +114,56 @@ impl Cli {
             }
         }
         Ok(request)
+    }
+}
+
+/// Warning flags accepted by `-w`, with the description `-w list` prints.
+pub const WARNING_FLAGS: &[(&str, &str)] = &[
+    ("dupbuild={err,warn}", "multiple build lines for one target"),
+    ("phonycycle=err", "phony build statement references itself"),
+];
+
+/// The text `rninja -w list` prints, in Ninja's format.
+pub fn warning_flags_list() -> String {
+    let mut text = String::from("warning flags:\n");
+    for (flag, description) in WARNING_FLAGS {
+        text.push_str(&format!("  {:<20} {}\n", flag, description));
+    }
+    text
+}
+
+/// What the `-w` flags ask for, once checked.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WarningRequest {
+    /// Load the manifest with these options.
+    Run(GraphOptions),
+    /// `-w list`: print the flags and exit.
+    List,
+}
+
+impl Cli {
+    /// Check the `-w` flags in order, as Ninja does: `list` asks for the
+    /// list, a later `dupbuild=` overrides an earlier one, and any other
+    /// flag is an error naming it.
+    pub fn warning_request(&self) -> Result<WarningRequest, String> {
+        let mut options = GraphOptions::default();
+        for flag in &self.warnings {
+            match flag.as_str() {
+                "list" => return Ok(WarningRequest::List),
+                "dupbuild=err" => options.dupe_edge_action = DupeEdgeAction::Error,
+                "dupbuild=warn" => options.dupe_edge_action = DupeEdgeAction::Warn,
+                // rninja always reports a phony target that names itself as
+                // a dependency cycle, which is what phonycycle=err asks for.
+                "phonycycle=err" => {}
+                "phonycycle=warn" => {
+                    return Err("warning flag 'phonycycle=warn' is not supported: rninja \
+                         always reports a phony target that names itself as a dependency cycle"
+                        .to_string())
+                }
+                other => return Err(format!("unknown warning flag '{}'", other)),
+            }
+        }
+        Ok(WarningRequest::Run(options))
     }
 
     fn debug_mode(&self, mode: &str) -> bool {
@@ -189,5 +241,93 @@ mod tests {
     fn keepdepfile_is_accepted() {
         let cli = parse(&["-d", "keepdepfile"]);
         assert_eq!(cli.debug_request(), Ok(DebugRequest::Run));
+    }
+
+    fn run_with(action: DupeEdgeAction) -> Result<WarningRequest, String> {
+        Ok(WarningRequest::Run(GraphOptions {
+            dupe_edge_action: action,
+        }))
+    }
+
+    #[test]
+    fn no_warning_flag_keeps_dupbuild_err() {
+        let cli = parse(&[]);
+        assert!(cli.warnings.is_empty());
+        assert_eq!(cli.warning_request(), run_with(DupeEdgeAction::Error));
+    }
+
+    #[test]
+    fn dupbuild_flags_set_the_duplicate_edge_action() {
+        assert_eq!(
+            parse(&["-w", "dupbuild=warn"]).warning_request(),
+            run_with(DupeEdgeAction::Warn)
+        );
+        assert_eq!(
+            parse(&["-w", "dupbuild=err"]).warning_request(),
+            run_with(DupeEdgeAction::Error)
+        );
+    }
+
+    #[test]
+    fn warning_flag_can_be_repeated_and_the_last_dupbuild_wins() {
+        let cli = parse(&["-w", "dupbuild=warn", "-w", "phonycycle=err"]);
+        assert_eq!(cli.warnings, vec!["dupbuild=warn", "phonycycle=err"]);
+        assert_eq!(cli.warning_request(), run_with(DupeEdgeAction::Warn));
+
+        let cli = parse(&["-w", "dupbuild=warn", "-w", "dupbuild=err"]);
+        assert_eq!(cli.warning_request(), run_with(DupeEdgeAction::Error));
+    }
+
+    #[test]
+    fn warning_flag_is_not_a_log_file_path() {
+        // -w used to be "--log FILE"; the long form is gone.
+        assert!(Cli::try_parse_from(["rninja", "--log", "build.log"]).is_err());
+        assert_eq!(
+            parse(&["-w", "build.log"]).warning_request(),
+            Err("unknown warning flag 'build.log'".to_string())
+        );
+    }
+
+    #[test]
+    fn warning_list_is_a_request() {
+        assert_eq!(
+            parse(&["-w", "list"]).warning_request(),
+            Ok(WarningRequest::List)
+        );
+        assert_eq!(
+            parse(&["-w", "dupbuild=warn", "-w", "list"]).warning_request(),
+            Ok(WarningRequest::List)
+        );
+    }
+
+    #[test]
+    fn warning_list_names_every_flag() {
+        let list = warning_flags_list();
+        assert!(list.starts_with("warning flags:\n"));
+        for (flag, description) in WARNING_FLAGS {
+            assert!(
+                list.contains(&format!("  {:<20} {}\n", flag, description)),
+                "{flag}"
+            );
+        }
+        assert!(list.contains("dupbuild={err,warn}"));
+        assert!(list.contains("phonycycle=err"));
+    }
+
+    #[test]
+    fn unknown_warning_flag_is_an_error_naming_it() {
+        let cli = parse(&["-w", "dupbuild=err", "-w", "dupbuld=warn"]);
+        assert_eq!(
+            cli.warning_request(),
+            Err("unknown warning flag 'dupbuld=warn'".to_string())
+        );
+    }
+
+    #[test]
+    fn phonycycle_warn_is_rejected_by_name() {
+        let err = parse(&["-w", "phonycycle=warn"])
+            .warning_request()
+            .unwrap_err();
+        assert!(err.contains("'phonycycle=warn'"), "{err}");
     }
 }

@@ -44,7 +44,7 @@ the flags mirror upstream Ninja plus a few rninja-specific additions:
 | `-v` / `--verbose`    | Yes              | Show full command lines            |
 | `-d MODE` / `--debug` | Yes              | `explain`, `keepdepfile`, `stats`  |
 | `-t TOOL` / `--tool`  | Yes              | Subtool dispatch (`-t list`)       |
-| `-w FILE` / `--log`   | rninja extension | Experimental build log             |
+| `-w FLAG`             | Yes              | `dupbuild={err,warn}`, `phonycycle=err` (`-w list`) |
 | `--trace FILE`        | rninja extension | Chrome trace output                |
 | `--json` / `--machine`| rninja extension | JSON output for tooling/AI agents  |
 | `--no-daemon`         | rninja extension | Force single-shot mode             |
