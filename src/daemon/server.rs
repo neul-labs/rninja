@@ -176,7 +176,9 @@ impl DaemonServer {
     fn handle_request(&self, request: DaemonRequest) -> DaemonResponse {
         match request {
             DaemonRequest::Ping => self.handle_ping(),
-            DaemonRequest::Status => self.handle_status(),
+            DaemonRequest::Status => {
+                self.handle_status(&crate::cache::CacheConfig::from_env().cache_dir)
+            }
             DaemonRequest::Shutdown => self.handle_shutdown(),
             DaemonRequest::InvalidateCache { build_dir } => self.handle_invalidate_cache(build_dir),
             DaemonRequest::Build(req) => self.handle_build(req),
@@ -195,11 +197,26 @@ impl DaemonServer {
     }
 
     /// Handle status request
-    fn handle_status(&self) -> DaemonResponse {
+    fn handle_status(&self, cache_dir: &std::path::Path) -> DaemonResponse {
+        let usage = match crate::admin::cache_stats::read_cache_usage(cache_dir) {
+            Ok((usage, _)) => usage,
+            Err(error) => {
+                return DaemonResponse::Error {
+                    code: ErrorCode::InternalError,
+                    message: format!("Cannot read cache statistics: {error}"),
+                }
+            }
+        };
         DaemonResponse::DaemonStatus {
             active_builds: self.sessions.active_build_count(),
             cached_manifests: self.state.cached_manifest_count(),
-            cache_stats: CacheStatsInfo::default(), // TODO: Get real stats from cache
+            cache_stats: CacheStatsInfo {
+                index_entries: usage.index_entries,
+                index_size_bytes: usage.index_size_bytes,
+                blob_count: usage.blob_count,
+                blob_size_bytes: usage.blob_size_bytes,
+                ..Default::default()
+            },
             uptime_secs: self.state.uptime_secs(),
         }
     }
@@ -452,5 +469,45 @@ mod tests {
         let socket_path = dir.path().join("test.sock");
         let server = DaemonServer::new(socket_path, DaemonConfig::default());
         assert!(server.is_ok());
+    }
+
+    #[test]
+    fn status_reads_stored_artifacts() {
+        let dir = tempdir().unwrap();
+        let cache_dir = dir.path().join("cache");
+        let server =
+            DaemonServer::new(dir.path().join("daemon.sock"), DaemonConfig::default()).unwrap();
+        let DaemonResponse::DaemonStatus { cache_stats, .. } = server.handle_status(&cache_dir)
+        else {
+            panic!("expected status for an unused cache")
+        };
+        assert_eq!(cache_stats.index_entries, 0);
+        assert!(!cache_dir.exists());
+
+        let cache = crate::cache::Cache::open(crate::cache::CacheConfig {
+            cache_dir: cache_dir.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        let output = dir.path().join("artifact");
+        std::fs::write(&output, b"artifact bytes").unwrap();
+        cache.store("action", &[&output], "build").unwrap();
+        assert!(matches!(
+            server.handle_status(&cache_dir),
+            DaemonResponse::Error {
+                code: ErrorCode::InternalError,
+                ..
+            }
+        ));
+        drop(cache);
+
+        let DaemonResponse::DaemonStatus { cache_stats, .. } = server.handle_status(&cache_dir)
+        else {
+            panic!("expected status after caching an artifact")
+        };
+        assert_eq!(cache_stats.index_entries, 1);
+        assert!(cache_stats.index_size_bytes > 0);
+        assert_eq!(cache_stats.blob_count, 1);
+        assert_eq!(cache_stats.blob_size_bytes, 14);
     }
 }

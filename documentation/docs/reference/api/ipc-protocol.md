@@ -153,19 +153,30 @@ Messages use MessagePack serialization over a length-prefixed framing.
 
 ```javascript
 {
-  "type": "status_response",
-  "id": "uuid",
-  "daemon_version": "0.1.1",
-  "uptime_seconds": 3600,
-  "active_builds": 2,
-  "total_builds": 150,
-  "memory_bytes": 52428800,
-  "cache_stats": {
-    "hits": 1234,
-    "misses": 56
+  "DaemonStatus": {
+    "active_builds": 2,
+    "cached_manifests": 4,
+    "cache_stats": {
+      "local_hits": 0,
+      "local_misses": 0,
+      "remote_hits": 0,
+      "remote_misses": 0,
+      "index_entries": 3,
+      "index_size_bytes": 524287,
+      "blob_count": 2,
+      "blob_size_bytes": 31
+    },
+    "uptime_secs": 3600
   }
 }
 ```
+
+The daemon reads the persisted index and blob sizes reported by
+`rninja -t cache-stats --json`. Multiple action keys can share one blob.
+An unused cache has zero entries and bytes. If another process holds the
+index lock, the daemon returns an error. Lookup counters are local to each
+build process and are not persisted, so daemon status does not aggregate
+hits or misses from those processes.
 
 ### Error Response
 

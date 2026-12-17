@@ -54,54 +54,9 @@ pub fn run_cache_stats(_verbose: bool, json: bool) -> Result<(), ExecError> {
         return Ok(());
     }
 
-    // Open sled database
-    let db_path = config.cache_dir.join("index");
-    let db = sled::open(&db_path).map_err(|e| {
-        ExecError::SpawnError(std::io::Error::other(format!(
-            "failed to open cache db: {}",
-            e
-        )))
-    })?;
-
-    // Collect statistics
-    let mut report = CacheStatsReport {
-        cache_dir: config.cache_dir.display().to_string(),
-        index_entries: db.len() as u64,
-        index_size_bytes: db.size_on_disk().unwrap_or(0),
-        blob_count: 0,
-        blob_size_bytes: 0,
-        age_distribution: AgeDistribution::default(),
-    };
-
-    // Count blobs
-    let blobs_dir = config.cache_dir.join("blobs");
-    if blobs_dir.exists() {
-        let (count, size) = count_blobs(&blobs_dir);
-        report.blob_count = count;
-        report.blob_size_bytes = size;
-    }
-
-    // Analyze age distribution
-    let now = SystemTime::now();
-    for (_, value) in db.iter().flatten() {
-        if let Ok(entry) = CacheEntry::deserialize(&value) {
-            let age = now.duration_since(entry.created).unwrap_or_default();
-            let size = value.len() as u64;
-
-            if age < Duration::from_secs(3600) {
-                report.age_distribution.under_1h.count += 1;
-                report.age_distribution.under_1h.size_bytes += size;
-            } else if age < Duration::from_secs(86400) {
-                report.age_distribution.under_1d.count += 1;
-                report.age_distribution.under_1d.size_bytes += size;
-            } else if age < Duration::from_secs(604800) {
-                report.age_distribution.under_1w.count += 1;
-                report.age_distribution.under_1w.size_bytes += size;
-            } else {
-                report.age_distribution.over_1w.count += 1;
-                report.age_distribution.over_1w.size_bytes += size;
-            }
-        }
+    let (mut report, db) = read_cache_usage(&config.cache_dir)?;
+    if let Some(db) = db {
+        report.age_distribution = age_distribution(&db);
     }
 
     // Output
@@ -123,25 +78,86 @@ pub fn run_cache_stats(_verbose: bool, json: bool) -> Result<(), ExecError> {
     Ok(())
 }
 
-fn count_blobs(dir: &std::path::Path) -> (u64, u64) {
-    let mut count = 0u64;
-    let mut size = 0u64;
+/// Read persisted usage without creating an index in a new cache directory.
+pub(crate) fn read_cache_usage(
+    cache_dir: &std::path::Path,
+) -> Result<(CacheStatsReport, Option<sled::Db>), ExecError> {
+    let index = cache_dir.join("index");
+    let db = if index.try_exists().map_err(ExecError::SpawnError)? {
+        Some(sled::open(index).map_err(|e| {
+            ExecError::SpawnError(std::io::Error::other(format!(
+                "failed to open cache db: {e}"
+            )))
+        })?)
+    } else {
+        None
+    };
+    let (blob_count, blob_size_bytes) = count_blobs(&cache_dir.join("blobs"))?;
+    let index_size_bytes = db
+        .as_ref()
+        .map(sled::Db::size_on_disk)
+        .transpose()
+        .map_err(|e| ExecError::SpawnError(std::io::Error::other(e)))?
+        .unwrap_or(0);
+    let report = CacheStatsReport {
+        cache_dir: cache_dir.display().to_string(),
+        index_entries: db.as_ref().map_or(0, |db| db.len() as u64),
+        index_size_bytes,
+        blob_count,
+        blob_size_bytes,
+        age_distribution: AgeDistribution::default(),
+    };
+    Ok((report, db))
+}
 
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                let (c, s) = count_blobs(&path);
-                count += c;
-                size += s;
-            } else if path.is_file() {
-                count += 1;
-                size += entry.metadata().map(|m| m.len()).unwrap_or(0);
+fn age_distribution(db: &sled::Db) -> AgeDistribution {
+    let mut distribution = AgeDistribution::default();
+    let now = SystemTime::now();
+    for (_, value) in db.iter().flatten() {
+        if let Ok(entry) = CacheEntry::deserialize(&value) {
+            let age = now.duration_since(entry.created).unwrap_or_default();
+            let size = value.len() as u64;
+
+            if age < Duration::from_secs(3600) {
+                distribution.under_1h.count += 1;
+                distribution.under_1h.size_bytes += size;
+            } else if age < Duration::from_secs(86400) {
+                distribution.under_1d.count += 1;
+                distribution.under_1d.size_bytes += size;
+            } else if age < Duration::from_secs(604800) {
+                distribution.under_1w.count += 1;
+                distribution.under_1w.size_bytes += size;
+            } else {
+                distribution.over_1w.count += 1;
+                distribution.over_1w.size_bytes += size;
             }
         }
     }
 
-    (count, size)
+    distribution
+}
+
+fn count_blobs(dir: &std::path::Path) -> Result<(u64, u64), ExecError> {
+    let mut count = 0;
+    let mut size = 0;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(ExecError::SpawnError(e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(ExecError::SpawnError)?;
+        let ty = entry.file_type().map_err(ExecError::SpawnError)?;
+        if ty.is_dir() {
+            let (c, s) = count_blobs(&entry.path())?;
+            count += c;
+            size += s;
+        } else if ty.is_file() {
+            count += 1;
+            size += entry.metadata().map_err(ExecError::SpawnError)?.len();
+        }
+    }
+    Ok((count, size))
 }
 
 fn print_human_readable(report: &CacheStatsReport) {
