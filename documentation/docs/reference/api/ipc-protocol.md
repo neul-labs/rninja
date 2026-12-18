@@ -161,7 +161,7 @@ Messages use MessagePack serialization over a length-prefixed framing.
       "local_misses": 0,
       "remote_hits": 0,
       "remote_misses": 0,
-      "index_entries": 3,
+      "index_entries": null,
       "index_size_bytes": 524287,
       "blob_count": 2,
       "blob_size_bytes": 31
@@ -171,10 +171,10 @@ Messages use MessagePack serialization over a length-prefixed framing.
 }
 ```
 
-The daemon reads the persisted index and blob sizes reported by
-`rninja -t cache-stats --json`. Multiple action keys can share one blob.
-An unused cache has zero entries and bytes. If another process holds the
-index lock, the daemon returns an error. Lookup counters are local to each
+Status counts blob files and sums file sizes under the blob and index directories
+without opening sled, including during a build. The entry count is unknown
+(`null`). Use `rninja -t cache-stats --json` when the index is idle to get
+the exact count. Multiple action keys can share one blob. Lookup counters are local to each
 build process and are not persisted, so daemon status does not aggregate
 hits or misses from those processes.
 

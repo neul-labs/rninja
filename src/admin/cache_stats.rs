@@ -79,7 +79,7 @@ pub fn run_cache_stats(_verbose: bool, json: bool) -> Result<(), ExecError> {
 }
 
 /// Read persisted usage without creating an index in a new cache directory.
-pub(crate) fn read_cache_usage(
+fn read_cache_usage(
     cache_dir: &std::path::Path,
 ) -> Result<(CacheStatsReport, Option<sled::Db>), ExecError> {
     let index = cache_dir.join("index");
@@ -92,7 +92,7 @@ pub(crate) fn read_cache_usage(
     } else {
         None
     };
-    let (blob_count, blob_size_bytes) = count_blobs(&cache_dir.join("blobs"))?;
+    let (blob_count, blob_size_bytes) = count_files(&cache_dir.join("blobs"))?;
     let index_size_bytes = db
         .as_ref()
         .map(sled::Db::size_on_disk)
@@ -137,7 +137,7 @@ fn age_distribution(db: &sled::Db) -> AgeDistribution {
     distribution
 }
 
-fn count_blobs(dir: &std::path::Path) -> Result<(u64, u64), ExecError> {
+pub(crate) fn count_files(dir: &std::path::Path) -> Result<(u64, u64), ExecError> {
     let mut count = 0;
     let mut size = 0;
     let entries = match std::fs::read_dir(dir) {
@@ -146,15 +146,19 @@ fn count_blobs(dir: &std::path::Path) -> Result<(u64, u64), ExecError> {
         Err(e) => return Err(ExecError::SpawnError(e)),
     };
     for entry in entries {
-        let entry = entry.map_err(ExecError::SpawnError)?;
-        let ty = entry.file_type().map_err(ExecError::SpawnError)?;
-        if ty.is_dir() {
-            let (c, s) = count_blobs(&entry.path())?;
+        let result = entry.and_then(|entry| entry.metadata().map(|metadata| (entry, metadata)));
+        let (entry, metadata) = match result {
+            Ok(pair) => pair,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(ExecError::SpawnError(e)),
+        };
+        if metadata.is_dir() {
+            let (c, s) = count_files(&entry.path())?;
             count += c;
             size += s;
-        } else if ty.is_file() {
+        } else if metadata.is_file() {
             count += 1;
-            size += entry.metadata().map_err(ExecError::SpawnError)?.len();
+            size += metadata.len();
         }
     }
     Ok((count, size))

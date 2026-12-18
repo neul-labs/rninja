@@ -198,8 +198,12 @@ impl DaemonServer {
 
     /// Handle status request
     fn handle_status(&self, cache_dir: &std::path::Path) -> DaemonResponse {
-        let usage = match crate::admin::cache_stats::read_cache_usage(cache_dir) {
-            Ok((usage, _)) => usage,
+        use crate::admin::cache_stats::count_files;
+        let usage = count_files(&cache_dir.join("blobs")).and_then(|(count, bytes)| {
+            count_files(&cache_dir.join("index")).map(|(_, size)| (count, bytes, size))
+        });
+        let (blob_count, blob_size_bytes, index_size_bytes) = match usage {
+            Ok(usage) => usage,
             Err(error) => {
                 return DaemonResponse::Error {
                     code: ErrorCode::InternalError,
@@ -211,10 +215,9 @@ impl DaemonServer {
             active_builds: self.sessions.active_build_count(),
             cached_manifests: self.state.cached_manifest_count(),
             cache_stats: CacheStatsInfo {
-                index_entries: usage.index_entries,
-                index_size_bytes: usage.index_size_bytes,
-                blob_count: usage.blob_count,
-                blob_size_bytes: usage.blob_size_bytes,
+                index_size_bytes,
+                blob_count,
+                blob_size_bytes,
                 ..Default::default()
             },
             uptime_secs: self.state.uptime_secs(),
@@ -481,7 +484,7 @@ mod tests {
         else {
             panic!("expected status for an unused cache")
         };
-        assert_eq!(cache_stats.index_entries, 0);
+        assert_eq!(cache_stats.index_entries, None);
         assert!(!cache_dir.exists());
 
         let cache = crate::cache::Cache::open(crate::cache::CacheConfig {
@@ -492,20 +495,11 @@ mod tests {
         let output = dir.path().join("artifact");
         std::fs::write(&output, b"artifact bytes").unwrap();
         cache.store("action", &[&output], "build").unwrap();
-        assert!(matches!(
-            server.handle_status(&cache_dir),
-            DaemonResponse::Error {
-                code: ErrorCode::InternalError,
-                ..
-            }
-        ));
-        drop(cache);
-
         let DaemonResponse::DaemonStatus { cache_stats, .. } = server.handle_status(&cache_dir)
         else {
-            panic!("expected status after caching an artifact")
+            panic!("expected status while a build holds the cache open")
         };
-        assert_eq!(cache_stats.index_entries, 1);
+        assert_eq!(cache_stats.index_entries, None);
         assert!(cache_stats.index_size_bytes > 0);
         assert_eq!(cache_stats.blob_count, 1);
         assert_eq!(cache_stats.blob_size_bytes, 14);

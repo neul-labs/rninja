@@ -201,7 +201,7 @@ pub struct CacheStatsInfo {
     pub local_misses: usize,
     pub remote_hits: usize,
     pub remote_misses: usize,
-    pub index_entries: u64,
+    pub index_entries: Option<u64>,
     pub index_size_bytes: u64,
     pub blob_count: u64,
     pub blob_size_bytes: u64,
@@ -392,8 +392,8 @@ mod tests {
             panic!("expected status")
         };
         assert_eq!(cache_stats.local_hits, 3);
-        assert_eq!(cache_stats.index_entries, 0);
-        cache_stats.index_entries = 42;
+        assert_eq!(cache_stats.index_entries, None);
+        cache_stats.index_entries = Some(42);
         let data = serialize_response(&DaemonResponse::DaemonStatus {
             active_builds: 0,
             cached_manifests: 0,
