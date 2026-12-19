@@ -194,11 +194,17 @@ pub struct BuildStats {
 
 /// Cache statistics for status reporting
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CacheStatsInfo {
+    /// Lookup counters are local to the process performing each build.
     pub local_hits: usize,
     pub local_misses: usize,
     pub remote_hits: usize,
     pub remote_misses: usize,
+    pub index_entries: Option<u64>,
+    pub index_size_bytes: u64,
+    pub blob_count: u64,
+    pub blob_size_bytes: u64,
 }
 
 /// Error codes
@@ -263,7 +269,12 @@ pub fn deserialize_request(data: &[u8]) -> Result<RequestEnvelope, rmp_serde::de
 
 /// Serialize a response to bytes
 pub fn serialize_response(response: &DaemonResponse) -> Result<Vec<u8>, rmp_serde::encode::Error> {
-    rmp_serde::to_vec(response)
+    if matches!(response, DaemonResponse::DaemonStatus { .. }) {
+        // Named fields let earlier clients ignore new cache metrics.
+        rmp_serde::to_vec_named(response)
+    } else {
+        rmp_serde::to_vec(response)
+    }
 }
 
 /// Deserialize a response from bytes
@@ -340,6 +351,63 @@ mod tests {
         } else {
             panic!("Expected Pong response");
         }
+    }
+
+    #[test]
+    fn status_is_compatible_with_original_cache_counters() {
+        #[derive(Deserialize, Serialize)]
+        struct OldCacheStats {
+            local_hits: usize,
+            local_misses: usize,
+            remote_hits: usize,
+            remote_misses: usize,
+        }
+
+        #[derive(Deserialize, Serialize)]
+        enum OldResponse {
+            DaemonStatus {
+                active_builds: usize,
+                cached_manifests: usize,
+                cache_stats: OldCacheStats,
+                uptime_secs: u64,
+            },
+        }
+
+        let old = OldResponse::DaemonStatus {
+            active_builds: 0,
+            cached_manifests: 0,
+            cache_stats: OldCacheStats {
+                local_hits: 3,
+                local_misses: 0,
+                remote_hits: 0,
+                remote_misses: 0,
+            },
+            uptime_secs: 9,
+        };
+        let data = rmp_serde::to_vec(&old).unwrap();
+        let DaemonResponse::DaemonStatus {
+            mut cache_stats, ..
+        } = deserialize_response(&data).unwrap()
+        else {
+            panic!("expected status")
+        };
+        assert_eq!(cache_stats.local_hits, 3);
+        assert_eq!(cache_stats.index_entries, None);
+        cache_stats.index_entries = Some(42);
+        let data = serialize_response(&DaemonResponse::DaemonStatus {
+            active_builds: 0,
+            cached_manifests: 0,
+            cache_stats,
+            uptime_secs: 9,
+        })
+        .unwrap();
+        let OldResponse::DaemonStatus {
+            cache_stats,
+            uptime_secs,
+            ..
+        } = rmp_serde::from_slice(&data).unwrap();
+        assert_eq!(cache_stats.local_hits, 3);
+        assert_eq!(uptime_secs, 9);
     }
 
     #[test]
