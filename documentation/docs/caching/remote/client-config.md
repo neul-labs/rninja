@@ -23,6 +23,8 @@ export RNINJA_CACHE_MODE=auto
 
 ### Configuration File
 
+Builds read the cache settings from environment variables only. `rninja -t config` shows the `[cache]` table below, but builds do not apply it, so set the mode with `RNINJA_CACHE_MODE`.
+
 ```toml title="~/.config/rninja/config.toml"
 [cache]
 enabled = true

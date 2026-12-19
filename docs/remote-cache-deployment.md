@@ -34,17 +34,19 @@ The remote cache allows multiple developers and CI runners to share build artifa
    cargo build --release
    ```
 
-2. **Start the server:**
+2. **Start the server** (authentication is on by default, so a token is required):
    ```bash
    ./target/release/rninja-cached \
-       --cache-dir /var/cache/rninja \
-       --socket /tmp/rninja-cache.sock
+       --listen tcp://0.0.0.0:9999 \
+       --storage /var/cache/rninja \
+       --tokens "$CACHE_TOKEN"
    ```
 
 3. **Configure clients:**
    ```bash
-   export RNINJA_CACHE_MODE=remote
-   export RNINJA_CACHE_SOCKET=/tmp/rninja-cache.sock
+   export RNINJA_CACHE_REMOTE_SERVER=tcp://cache.example.com:9999
+   export RNINJA_CACHE_TOKEN="$CACHE_TOKEN"
+   export RNINJA_CACHE_MODE=auto   # or "remote"
    ```
 
 4. **Run builds:**
@@ -60,47 +62,52 @@ The remote cache allows multiple developers and CI runners to share build artifa
 rninja-cached [OPTIONS]
 
 Options:
-  --cache-dir <PATH>     Directory for cache storage (required)
-  --socket <PATH>        Unix socket path for IPC
-  --port <PORT>          TCP port for network access (alternative to socket)
-  --max-size <BYTES>     Maximum cache size (default: 10GB)
-  --gc-interval <SECS>   Garbage collection interval (default: 3600)
-  --auth-token <TOKEN>   Required authentication token
-  --verbose              Enable verbose logging
+  -c, --config <FILE>        Configuration file (TOML)
+  -l, --listen <ADDR>        Listen address (default: tcp://0.0.0.0:9999)
+  -s, --storage <DIR>        Storage directory
+  -t, --tokens <TOKENS>      Authentication tokens (comma-separated)
+      --tokens-file <PATH>   File with one token per line (blank lines and # comments ignored)
+  -m, --max-size <SIZE>      Maximum storage size, e.g. 10G, 500M (default: unlimited)
+  -v, --verbose              Enable verbose logging
 ```
+
+Command-line options override the config file and environment variables.
+`--tokens` and `--tokens-file` cannot be combined.
 
 ### Environment Variables
 
+Used when no `--config` file is given:
+
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `RNINJA_CACHE_DIR` | Cache storage directory | Required |
-| `RNINJA_CACHE_MAX_SIZE` | Maximum cache size in bytes | 10GB |
-| `RNINJA_AUTH_TOKEN` | Authentication token | None |
+| `RNINJA_SERVER_LISTEN` | Listen address | `tcp://0.0.0.0:9999` |
+| `RNINJA_SERVER_STORAGE` | Storage directory | `$XDG_DATA_HOME/rninja-cached`, else `~/.local/share/rninja-cached` |
+| `RNINJA_SERVER_MAX_SIZE` | Maximum storage size, e.g. `10G`, `500M`, or bytes | Unlimited |
+| `RNINJA_SERVER_TOKENS` | Authentication tokens (comma-separated) | None |
+| `RNINJA_SERVER_ENTRY_TTL` | Cache entry lifetime in seconds | No expiry |
+
+`RNINJA_SERVER_TOKENS_FILE` (path to a tokens file) is also read, and works together
+with `--config`. Use either it or `RNINJA_SERVER_TOKENS`, not both.
 
 ### Configuration File
 
-Create `/etc/rninja/cached.toml`:
+Create `/etc/rninja/cached.toml` and start the server with `--config /etc/rninja/cached.toml`:
 
 ```toml
-[server]
-cache_dir = "/var/cache/rninja"
-socket = "/run/rninja/cache.sock"
-max_size = 10737418240  # 10GB
+listen_addr = "tcp://0.0.0.0:9999"
+storage_dir = "/var/cache/rninja"
+max_storage_size = 10737418240  # bytes (10GB); omit for unlimited
+max_connections = 100
+workers = 0                     # 0 = auto
+entry_ttl_secs = 2592000        # 30 days; omit for no expiry
 
 [auth]
-enabled = true
-token = "your-secret-token"
-
-[gc]
-enabled = true
-interval_secs = 3600
-max_age_days = 30
-
-[limits]
-max_connections = 100
-max_blob_size = 104857600  # 100MB
-rate_limit_rps = 1000
+require_auth = true
+tokens = ["your-secret-token"]
 ```
+
+Every key is optional. With `require_auth = true` (the default) the server refuses to start
+unless at least one token is configured.
 
 ## Client Configuration
 
@@ -108,36 +115,32 @@ rate_limit_rps = 1000
 
 ```bash
 # Enable remote cache
-export RNINJA_CACHE_MODE=remote      # or "auto" for fallback
+export RNINJA_CACHE_MODE=remote      # or "auto" for fallback to the local cache
 
-# Socket connection (local server)
-export RNINJA_CACHE_SOCKET=/run/rninja/cache.sock
+# Server address and token (both are required for the remote cache to be used)
+export RNINJA_CACHE_REMOTE_SERVER=tcp://cache.example.com:9999
+export RNINJA_CACHE_TOKEN=your-secret-token
 
-# Or TCP connection (remote server)
-export RNINJA_CACHE_HOST=cache.example.com
-export RNINJA_CACHE_PORT=9999
-
-# Authentication (if required)
-export RNINJA_AUTH_TOKEN=your-secret-token
+# Optional
+export RNINJA_CACHE_PUSH_POLICY=on_success   # never, on_success (default), always
+export RNINJA_CACHE_PULL_POLICY=always       # always (default), on_miss, never
+export RNINJA_CACHE_CONNECT_TIMEOUT=5        # seconds (default: 5)
+export RNINJA_CACHE_REQUEST_TIMEOUT=30       # seconds (default: 30)
+export RNINJA_CACHE_MAX_CONCURRENT=4         # parallel remote operations (default: 4)
 ```
+
+If the server address and token are both set and no mode is given, the mode becomes `auto`.
 
 ### Configuration File
 
-Add to `~/.config/rninja/config.toml`:
+Builds read the cache settings from environment variables only, so the mode is set
+with `RNINJA_CACHE_MODE`. `rninja -t config` shows the `[cache]` table of
+`~/.config/rninja/config.toml`, but builds do not apply it.
 
 ```toml
 [cache]
 enabled = true
 mode = "auto"  # "local", "remote", or "auto"
-
-[cache.remote]
-socket = "/run/rninja/cache.sock"
-# Or for TCP:
-# host = "cache.example.com"
-# port = 9999
-auth_token = "your-secret-token"
-timeout_ms = 5000
-retry_count = 3
 ```
 
 ## Deployment Scenarios
@@ -148,15 +151,17 @@ For a small team sharing a development server:
 
 ```bash
 # On the server
-sudo mkdir -p /var/cache/rninja /run/rninja
-sudo chown $USER:$USER /var/cache/rninja /run/rninja
+sudo mkdir -p /var/cache/rninja
+sudo chown $USER:$USER /var/cache/rninja
 
 rninja-cached \
-    --cache-dir /var/cache/rninja \
-    --socket /run/rninja/cache.sock &
+    --listen tcp://0.0.0.0:9999 \
+    --storage /var/cache/rninja \
+    --tokens "$CACHE_TOKEN" &
 
-# On developer machines (same server)
-export RNINJA_CACHE_SOCKET=/run/rninja/cache.sock
+# On developer machines
+export RNINJA_CACHE_REMOTE_SERVER=tcp://devserver.internal:9999
+export RNINJA_CACHE_TOKEN="$CACHE_TOKEN"
 ```
 
 ### Scenario 2: Dedicated Cache Server
@@ -166,34 +171,31 @@ For larger teams with a dedicated cache server:
 ```bash
 # On cache server (cache.internal)
 rninja-cached \
-    --cache-dir /data/rninja-cache \
-    --port 9999 \
-    --auth-token "$CACHE_TOKEN" \
-    --max-size 107374182400  # 100GB
+    --listen tcp://0.0.0.0:9999 \
+    --storage /data/rninja-cache \
+    --tokens-file /etc/rninja/tokens \
+    --max-size 100G
 
 # On developer machines
-export RNINJA_CACHE_HOST=cache.internal
-export RNINJA_CACHE_PORT=9999
-export RNINJA_AUTH_TOKEN="$CACHE_TOKEN"
+export RNINJA_CACHE_REMOTE_SERVER=tcp://cache.internal:9999
+export RNINJA_CACHE_TOKEN="$CACHE_TOKEN"
 ```
 
 ### Scenario 3: CI Integration
 
-For CI systems (GitHub Actions, GitLab CI, Jenkins):
+For CI systems (GitHub Actions, GitLab CI, Jenkins), point the runners at a running
+`rninja-cached` server and store the token as a CI secret. A published container image
+is not provided; build one from the Dockerfile below.
 
 **GitHub Actions:**
 ```yaml
 jobs:
   build:
     runs-on: ubuntu-latest
-    services:
-      cache:
-        image: rninja/cached:latest
-        ports:
-          - 9999:9999
     env:
-      RNINJA_CACHE_HOST: localhost
-      RNINJA_CACHE_PORT: 9999
+      RNINJA_CACHE_REMOTE_SERVER: tcp://cache.internal:9999
+      RNINJA_CACHE_TOKEN: ${{ secrets.RNINJA_CACHE_TOKEN }}
+      RNINJA_CACHE_MODE: auto
     steps:
       - uses: actions/checkout@v4
       - run: rninja
@@ -202,12 +204,10 @@ jobs:
 **GitLab CI:**
 ```yaml
 build:
-  services:
-    - name: rninja/cached:latest
-      alias: cache
   variables:
-    RNINJA_CACHE_HOST: cache
-    RNINJA_CACHE_PORT: 9999
+    RNINJA_CACHE_REMOTE_SERVER: tcp://cache.internal:9999
+    RNINJA_CACHE_MODE: auto
+    # RNINJA_CACHE_TOKEN: set as a masked CI/CD variable
   script:
     - rninja
 ```
@@ -226,8 +226,9 @@ Type=simple
 User=rninja
 Group=rninja
 ExecStart=/usr/local/bin/rninja-cached \
-    --cache-dir /var/cache/rninja \
-    --socket /run/rninja/cache.sock
+    --listen tcp://0.0.0.0:9999 \
+    --storage /var/cache/rninja \
+    --tokens-file /etc/rninja/tokens
 Restart=always
 RestartSec=5
 
@@ -235,11 +236,13 @@ RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/cache/rninja /run/rninja
+ReadWritePaths=/var/cache/rninja
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+Put one token per line in `/etc/rninja/tokens` and make it readable only by the `rninja` user.
 
 Enable and start:
 ```bash
@@ -263,7 +266,7 @@ RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/
 COPY --from=builder /build/target/release/rninja-cached /usr/local/bin/
 EXPOSE 9999
 VOLUME /cache
-CMD ["rninja-cached", "--cache-dir", "/cache", "--port", "9999"]
+CMD ["rninja-cached", "--listen", "tcp://0.0.0.0:9999", "--storage", "/cache"]
 ```
 
 ### Docker Compose
@@ -278,7 +281,7 @@ services:
     volumes:
       - cache-data:/cache
     environment:
-      - RNINJA_AUTH_TOKEN=${CACHE_TOKEN}
+      - RNINJA_SERVER_TOKENS=${CACHE_TOKEN}
     restart: unless-stopped
 
 volumes:
@@ -287,33 +290,19 @@ volumes:
 
 ## Monitoring
 
+`rninja-cached` speaks rninja's own protocol on the listen address. It has no HTTP
+endpoints, so `curl` health checks and a `/metrics` endpoint are not available.
+
 ### Health Check
 
-```bash
-# Check if server is running
-curl -s http://localhost:9999/health
+Check the local cache directory with:
 
-# Or via rninja
+```bash
 rninja -t cache-health
 ```
 
-### Metrics
-
-The server exposes Prometheus metrics at `/metrics`:
-
-```
-# Cache hit rate
-rninja_cache_hits_total
-rninja_cache_misses_total
-
-# Storage
-rninja_cache_size_bytes
-rninja_cache_entries_total
-
-# Performance
-rninja_cache_get_duration_seconds
-rninja_cache_put_duration_seconds
-```
+To check that the server is up, run a build from a client with
+`RNINJA_CACHE_MODE=remote` and the server address and token set.
 
 ### Logging
 
@@ -327,7 +316,9 @@ RUST_LOG=debug rninja-cached --verbose ...
 
 ### Garbage Collection
 
-The server automatically runs GC based on `--gc-interval`. Manual GC:
+The tools below work on a cache directory on the machine where you run them
+(`RNINJA_CACHE_DIR`, default `~/.cache/rninja`). The server has no automatic GC
+interval; limit its storage with `--max-size` and `entry_ttl_secs`.
 
 ```bash
 rninja -t cache-gc
@@ -339,23 +330,13 @@ rninja -t cache-gc
 rninja -t cache-stats
 ```
 
-Output:
-```
-Cache Statistics:
-  Total entries: 12,345
-  Total size: 5.2 GB
-  Hit rate: 78.5%
-  Local hits: 8,234
-  Remote hits: 4,111
-```
-
 ### Clearing Cache
 
 ```bash
-# Clear all cache entries older than 7 days
-rninja -t cache-gc --max-age 7
+# Remove cache entries older than 7 days
+rninja -t cache-gc 7
 
-# Clear entire cache
+# Clear the server's cache (stop the server first)
 rm -rf /var/cache/rninja/*
 ```
 
@@ -369,7 +350,7 @@ Error: failed to connect to cache server
 
 **Solutions:**
 1. Check server is running: `systemctl status rninja-cached`
-2. Check socket/port permissions
+2. Check `RNINJA_CACHE_REMOTE_SERVER` matches the server's `--listen` address
 3. Verify firewall rules for TCP connections
 
 ### Authentication Failed
@@ -379,8 +360,9 @@ Error: authentication failed
 ```
 
 **Solutions:**
-1. Verify `RNINJA_AUTH_TOKEN` matches server token
-2. Check token is set in both client and server
+1. Verify `RNINJA_CACHE_TOKEN` on the client is one of the server's tokens
+   (`--tokens`, `--tokens-file` or `RNINJA_SERVER_TOKENS`)
+2. Check the token is set on both the client and the server
 
 ### Cache Miss Despite Existing Entry
 
@@ -403,7 +385,7 @@ RUST_LOG=debug rninja --verbose
 
 ## Security Considerations
 
-1. **Authentication**: Always use `--auth-token` in production
+1. **Authentication**: Keep `require_auth` on (the default) and set tokens with `--tokens-file` in production, so tokens stay out of the process list
 2. **Network**: Use TLS for remote connections (via reverse proxy)
 3. **Isolation**: Run server with minimal privileges
 4. **Storage**: Encrypt cache storage for sensitive projects
@@ -413,18 +395,15 @@ RUST_LOG=debug rninja --verbose
 ### Server Side
 
 ```toml
-[limits]
-max_connections = 200      # Increase for more concurrent clients
-max_blob_size = 209715200  # 200MB for large artifacts
-rate_limit_rps = 2000      # Higher for fast networks
+max_connections = 200   # Increase for more concurrent clients
+workers = 8             # 0 = auto
 ```
 
 ### Client Side
 
-```toml
-[cache.remote]
-timeout_ms = 10000    # Increase for slow networks
-retry_count = 5       # More retries for unreliable connections
+```bash
+export RNINJA_CACHE_REQUEST_TIMEOUT=60   # Increase for slow networks
+export RNINJA_CACHE_MAX_CONCURRENT=8     # More parallel remote operations
 ```
 
 ### Storage

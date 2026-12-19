@@ -187,27 +187,12 @@ max_age_days = 30
 #
 # Remote Cache Settings
 #
-[cache.remote]
-# Enable remote cache
-enabled = false
-
-# Cache mode: "local", "remote", "auto"
-mode = "auto"
-
-# Socket connection (for local server)
-# socket = "/run/rninja/cache.sock"
-
-# TCP connection (for remote server)
-# host = "cache.example.com"
-# port = 9999
-
-# Authentication token
-# auth_token = "your-secret-token"
-
-# Timeouts and retries
-timeout_ms = 5000
-retry_count = 3
-retry_delay_ms = 1000
+# The remote cache is configured with environment variables, not with this file:
+#   RNINJA_CACHE_MODE=auto            # "local", "remote", or "auto"
+#   RNINJA_CACHE_REMOTE_SERVER=tcp://cache.example.com:9999
+#   RNINJA_CACHE_TOKEN=your-secret-token
+#   RNINJA_CACHE_CONNECT_TIMEOUT=5    # seconds
+#   RNINJA_CACHE_REQUEST_TIMEOUT=30   # seconds
 
 #
 # Logging Settings
@@ -243,10 +228,8 @@ format = "chrome"
 | `RNINJA_CACHE_ENABLED` | Enable/disable cache (0/1) | `1` |
 | `RNINJA_CACHE_DIR` | Local cache directory | Platform-specific |
 | `RNINJA_CACHE_MODE` | Cache mode (local/remote/auto) | `local` |
-| `RNINJA_CACHE_SOCKET` | Remote cache socket path | None |
-| `RNINJA_CACHE_HOST` | Remote cache hostname | None |
-| `RNINJA_CACHE_PORT` | Remote cache port | `9999` |
-| `RNINJA_AUTH_TOKEN` | Authentication token | None |
+| `RNINJA_CACHE_REMOTE_SERVER` | Remote cache server, e.g. `tcp://cache.example.com:9999` | None |
+| `RNINJA_CACHE_TOKEN` | Remote cache authentication token | None |
 | `RNINJA_DAEMON_SOCKET` | Daemon socket path | Platform-specific |
 | `RNINJA_LOG_LEVEL` | Log level | `info` |
 | `RUST_LOG` | Detailed logging control | None |
@@ -432,21 +415,17 @@ rninja -t cache-stats
 Output:
 ```
 Cache Statistics:
-  Mode: auto
-  Local cache:
-    Directory: /home/user/.cache/rninja
-    Size: 2.3 GB / 10 GB (23%)
-    Entries: 12,345
-    Hits: 8,234
-    Misses: 4,111
-    Hit rate: 66.7%
-  Remote cache:
-    Server: cache.internal:9999
-    Status: connected
-    Hits: 2,456
-    Misses: 1,234
-    Avg latency: 12ms
-  Combined hit rate: 78.5%
+  Location:      /home/user/.cache/rninja
+  Index entries: 12345
+  Index size:    4.1 MB
+  Blob count:    12345
+  Blob size:     2.3 GB
+
+  Age distribution:
+    < 1 hour:  120 entries (30.5 MB)
+    < 1 day:   3400 entries (640.2 MB)
+    < 1 week:  6100 entries (1.1 GB)
+    > 1 week:  2725 entries (560.0 MB)
 ```
 
 ### Garbage Collection
@@ -455,11 +434,8 @@ Cache Statistics:
 # Manual GC
 rninja -t cache-gc
 
-# GC with custom max age
-rninja -t cache-gc --max-age 7  # Delete entries older than 7 days
-
-# Aggressive GC (reduce to 50% capacity)
-rninja -t cache-gc --target-size 50%
+# GC with custom max age (days)
+rninja -t cache-gc 7  # Delete entries older than 7 days
 ```
 
 ### Cache Health Check
@@ -470,15 +446,13 @@ rninja -t cache-health
 
 Output:
 ```
-Cache Health:
-  Local: OK
-    - Directory writable: yes
-    - Disk space: 50 GB available
-    - Database: healthy
-  Remote: OK
-    - Connection: established
-    - Latency: 8ms
-    - Server version: 0.1.1
+Cache Health Check:
+  [PASS] directory_access: Directory accessible: /home/user/.cache/rninja
+  [PASS] sled_database: 12345 entries, no corruption detected
+  [PASS] blob_store: 10/10 sampled blobs verified
+  [PASS] disk_space: Disk space available
+
+Overall: HEALTHY
 ```
 
 ### Cache Invalidation
@@ -489,9 +463,6 @@ rninja -t cache-clear foo.o
 
 # Clear all cache
 rm -rf ~/.cache/rninja/*
-
-# Invalidate remote cache entry
-curl -X DELETE "http://cache:9999/v1/entries/$(rninja -t hash foo.o)"
 ```
 
 ---
@@ -500,15 +471,9 @@ curl -X DELETE "http://cache:9999/v1/entries/$(rninja -t hash foo.o)"
 
 ### Prometheus Metrics
 
-The daemon and cache server expose Prometheus metrics:
-
-```bash
-# Daemon metrics (when enabled)
-curl http://localhost:9998/metrics
-
-# Cache server metrics
-curl http://localhost:9999/metrics
-```
+`rninja-cached` speaks nng over its socket and has no HTTP endpoint, so
+there is no `/metrics` or `/health` to scrape on it. To check that it is up,
+test that the port accepts connections (`nc -zv cache.internal 9999`).
 
 ### Key Metrics
 
@@ -634,8 +599,8 @@ RUST_LOG=debug rninja
 # Test connectivity
 nc -zv cache.internal 9999
 
-# Check authentication
-curl -H "Authorization: Bearer $RNINJA_AUTH_TOKEN" http://cache.internal:9999/health
+# Check the client settings
+env | grep RNINJA_CACHE
 
 # Fall back to local cache
 export RNINJA_CACHE_MODE=local
@@ -719,16 +684,13 @@ max_age_days = 14     # Keep 2 weeks
 
 ### Remote Cache Tuning
 
-```toml
-[cache.remote]
-# Increase timeout for slow networks
-timeout_ms = 10000
+```bash
+# Increase timeouts for slow networks (seconds)
+export RNINJA_CACHE_CONNECT_TIMEOUT=10
+export RNINJA_CACHE_REQUEST_TIMEOUT=60
 
-# More retries for unreliable connections
-retry_count = 5
-
-# Use auto mode for resilience
-mode = "auto"
+# Use auto mode to fall back to the local cache when the server is unavailable
+export RNINJA_CACHE_MODE=auto
 ```
 
 ### Daemon Tuning
@@ -764,10 +726,10 @@ Always use authentication in production:
 TOKEN=$(openssl rand -hex 32)
 
 # Server
-rninja-cached --auth-token "$TOKEN"
+rninja-cached --tokens "$TOKEN"
 
 # Client
-export RNINJA_AUTH_TOKEN="$TOKEN"
+export RNINJA_CACHE_TOKEN="$TOKEN"
 ```
 
 ### Network Security
@@ -776,16 +738,18 @@ For remote cache over untrusted networks, use TLS via reverse proxy:
 
 ```nginx
 # nginx.conf
-server {
-    listen 443 ssl;
-    server_name cache.example.com;
+# nginx stream module: rninja-cached speaks nng over TCP, not HTTP.
+# The client has no TLS support, so each client needs a local TLS client
+# proxy (for example stunnel) or a VPN.
+stream {
+    server {
+        listen 9999 ssl;
+        server_name cache.example.com;
 
-    ssl_certificate /etc/ssl/certs/cache.crt;
-    ssl_certificate_key /etc/ssl/private/cache.key;
+        ssl_certificate /etc/ssl/certs/cache.crt;
+        ssl_certificate_key /etc/ssl/private/cache.key;
 
-    location / {
-        proxy_pass http://localhost:9999;
-        proxy_set_header Host $host;
+        proxy_pass localhost:9999;
     }
 }
 ```
@@ -833,67 +797,21 @@ Never commit tokens to version control:
 
 ```bash
 # Use environment variables
-export RNINJA_AUTH_TOKEN="$(cat /run/secrets/rninja-token)"
+export RNINJA_CACHE_TOKEN="$(cat /run/secrets/rninja-token)"
 
 # Or use a secrets manager
-export RNINJA_AUTH_TOKEN="$(vault kv get -field=token secret/rninja)"
+export RNINJA_CACHE_TOKEN="$(vault kv get -field=token secret/rninja)"
 ```
 
 ---
 
 ## API Reference
 
-### Cache Server REST API
+### Cache Server Protocol
 
-#### Health Check
-```
-GET /health
-Response: 200 OK
-```
-
-#### Metrics
-```
-GET /metrics
-Response: Prometheus text format
-```
-
-#### Get Cache Entry
-```
-GET /v1/entries/{hash}
-Headers:
-  Authorization: Bearer {token}
-Response: 200 OK with blob data, or 404 Not Found
-```
-
-#### Put Cache Entry
-```
-PUT /v1/entries/{hash}
-Headers:
-  Authorization: Bearer {token}
-  Content-Type: application/octet-stream
-Body: blob data
-Response: 201 Created
-```
-
-#### Delete Cache Entry
-```
-DELETE /v1/entries/{hash}
-Headers:
-  Authorization: Bearer {token}
-Response: 204 No Content
-```
-
-#### Admin: Drain Mode
-```
-POST /admin/drain
-Response: 200 OK
-```
-
-#### Admin: Statistics
-```
-GET /admin/stats
-Response: JSON statistics
-```
+`rninja-cached` has no REST API. It listens on an nng REP socket (default
+`tcp://0.0.0.0:9999`) and uses MessagePack messages. See `src/cache/remote/protocol.rs` for
+the message definitions.
 
 ### IPC Protocol (NNG)
 

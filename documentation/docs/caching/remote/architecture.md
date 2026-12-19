@@ -45,8 +45,8 @@ The cache server (`rninja-cached`) provides:
 - **Artifact storage**: Content-addressed blob storage
 - **Index management**: Fast key-value lookups
 - **Authentication**: Token-based access control
-- **Rate limiting**: Protects against overload
-- **Garbage collection**: Automatic cleanup
+- **Storage limit**: Refuses new entries once `--max-size` is reached
+- **Entry expiry**: Optional, through `entry_ttl_secs` or `RNINJA_SERVER_ENTRY_TTL`
 
 ### Client Integration
 
@@ -64,7 +64,7 @@ The rninja client:
 rninja uses [NNG](https://nng.nanomsg.org/) (nanomsg next-gen) for communication:
 
 - **Protocol**: Request/Reply pattern
-- **Transport**: TCP with optional TLS
+- **Transport**: TCP (no built-in TLS)
 - **Serialization**: MessagePack
 
 ### Message Format
@@ -195,7 +195,6 @@ Options:
 
 - Crash recovery (sled durability)
 - Automatic index repair
-- Health check endpoint
 
 ## Scaling Considerations
 
@@ -258,7 +257,7 @@ rninja-cached \
 # docker-compose.yml
 services:
   rninja-cache:
-    image: neullabs/rninja-cached
+    build: .  # no published image; build from the Dockerfile in deployment.md
     ports:
       - "9999:9999"
     volumes:
@@ -278,7 +277,7 @@ spec:
     spec:
       containers:
         - name: rninja-cached
-          image: neullabs/rninja-cached
+          image: rninja-cached:local  # built locally; no published image
           ports:
             - containerPort: 9999
 ```
