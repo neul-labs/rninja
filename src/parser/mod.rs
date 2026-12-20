@@ -1,6 +1,8 @@
 mod lexer;
 mod manifest;
 
+pub(crate) use lexer::expand;
+use lexer::PathReader;
 pub use manifest::{Build, Manifest, Pool, Rule};
 
 use crate::error::ParseError;
@@ -51,7 +53,7 @@ impl<'a> Parser<'a> {
         while let Some(line) = self.lexer.next_line() {
             self.current_line = self.lexer.line_number();
 
-            let line = line.trim();
+            let line = line.trim_start();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -59,15 +61,15 @@ impl<'a> Parser<'a> {
             if let Some(rest) = line.strip_prefix("rule ") {
                 self.parse_rule(rest.trim())?;
             } else if let Some(rest) = line.strip_prefix("build ") {
-                self.parse_build(rest.trim())?;
+                self.parse_build(rest)?;
             } else if let Some(rest) = line.strip_prefix("default ") {
-                self.parse_default(rest.trim())?;
+                self.parse_default(rest)?;
             } else if let Some(rest) = line.strip_prefix("pool ") {
                 self.parse_pool(rest.trim())?;
             } else if let Some(rest) = line.strip_prefix("include ") {
-                self.parse_include(rest.trim())?;
+                self.parse_include(rest)?;
             } else if let Some(rest) = line.strip_prefix("subninja ") {
-                self.parse_subninja(rest.trim())?;
+                self.parse_subninja(rest)?;
             } else if line.contains('=') {
                 self.parse_variable(line)?;
             } else {
@@ -104,14 +106,14 @@ impl<'a> Parser<'a> {
             })?;
             self.current_line = self.lexer.line_number();
 
-            let line = line.trim();
+            let line = line.trim_start();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
 
             if let Some((key, value)) = line.split_once('=') {
                 let key = key.trim();
-                let value = value.trim();
+                let value = value.trim_start();
                 match key {
                     "command" => rule.command = Some(value.to_string()),
                     "description" => rule.description = Some(value.to_string()),
@@ -135,58 +137,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_build(&mut self, line: &str) -> Result<(), ParseError> {
-        // Format: outputs: rule inputs | implicit_deps || order_only_deps
-        let (outputs_part, rest) = line.split_once(':').ok_or_else(|| ParseError::Syntax {
-            line: self.current_line,
-            message: "build line missing ':'".to_string(),
-        })?;
+        let line_number = self.current_line;
+        let mut build = Build::default();
 
-        let outputs: Vec<String> = outputs_part
-            .split_whitespace()
-            .map(|s| self.expand_path(s))
-            .collect();
-
-        if outputs.is_empty() {
-            return Err(ParseError::Syntax {
-                line: self.current_line,
-                message: "build line has no outputs".to_string(),
-            });
-        }
-
-        let rest = rest.trim();
-        let mut parts = rest.splitn(2, char::is_whitespace);
-        let rule = parts.next().unwrap_or("").to_string();
-        let deps_str = parts.next().unwrap_or("");
-
-        // Parse dependencies: inputs | implicit || order_only
-        let (explicit, rest) = deps_str
-            .split_once("||")
-            .map_or((deps_str, ""), |(a, b)| (a, b));
-        let order_only: Vec<String> = rest
-            .split_whitespace()
-            .map(|s| self.expand_path(s))
-            .collect();
-
-        let (explicit, implicit_str) = explicit.split_once('|').unwrap_or((explicit, ""));
-        let inputs: Vec<String> = explicit
-            .split_whitespace()
-            .map(|s| self.expand_path(s))
-            .collect();
-        let implicit: Vec<String> = implicit_str
-            .split_whitespace()
-            .map(|s| self.expand_path(s))
-            .collect();
-
-        let mut build = Build {
-            outputs,
-            rule,
-            inputs,
-            implicit_deps: implicit,
-            order_only_deps: order_only,
-            ..Default::default()
-        };
-
-        // Parse indented variables (build-specific overrides)
+        // As in Ninja, edge bindings are evaluated in the enclosing scope,
+        // then the paths are evaluated with the edge bindings in scope.
         while let Some(line) = self.lexer.peek_line() {
             if !line.starts_with(' ') && !line.starts_with('\t') {
                 break;
@@ -197,26 +152,52 @@ impl<'a> Parser<'a> {
             })?;
             self.current_line = self.lexer.line_number();
 
-            let line = line.trim();
+            let line = line.trim_start();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
 
             if let Some((key, value)) = line.split_once('=') {
-                build
-                    .variables
-                    .insert(key.trim().to_string(), value.trim().to_string());
+                build.variables.insert(
+                    key.trim().to_string(),
+                    self.eval_binding(value.trim_start())?,
+                );
             }
         }
 
+        let mut paths = PathReader::new(line, line_number, &self.manifest.variables);
+        paths.locals = Some(&build.variables);
+        build.outputs = paths.read_paths()?;
+        if paths.eat("|") {
+            build.implicit_outputs = paths.read_paths()?;
+        }
+        if build.outputs.is_empty() && build.implicit_outputs.is_empty() {
+            return Err(paths.error("expected path"));
+        }
+        if !paths.eat(":") {
+            return Err(paths.error("expected ':' ($ also escapes ':')"));
+        }
+        build.rule = paths.read_ident()?;
+        build.inputs = paths.read_paths()?;
+        if paths.eat("|") {
+            build.implicit_deps = paths.read_paths()?;
+        }
+        if paths.eat("||") {
+            build.order_only_deps = paths.read_paths()?;
+        }
+        paths.finish()?;
         self.manifest.builds.push(build);
         Ok(())
     }
 
     fn parse_default(&mut self, line: &str) -> Result<(), ParseError> {
-        for target in line.split_whitespace() {
-            self.manifest.defaults.push(self.expand_path(target));
+        let mut paths = PathReader::new(line, self.current_line, &self.manifest.variables);
+        let targets = paths.read_paths()?;
+        if targets.is_empty() {
+            return Err(paths.error("expected target name"));
         }
+        paths.finish()?;
+        self.manifest.defaults.extend(targets);
         Ok(())
     }
 
@@ -254,7 +235,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_include(&mut self, path: &str) -> Result<(), ParseError> {
-        let path = self.expand_path(path);
+        let path = self.include_path(path)?;
         let full_path = self.resolve_path(&path);
 
         // Check for circular includes
@@ -289,7 +270,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_subninja(&mut self, path: &str) -> Result<(), ParseError> {
-        let path = self.expand_path(path);
+        let path = self.include_path(path)?;
         let full_path = self.resolve_path(&path);
 
         // Check for circular includes
@@ -311,6 +292,7 @@ impl<'a> Parser<'a> {
         // Parse subninja content with separate scope (new variables, but shares rules/pools/builds)
         let mut sub_manifest = Manifest {
             rules: self.manifest.rules.clone(),
+            variables: self.manifest.variables.clone(),
             pools: self.manifest.pools.clone(),
             ..Default::default()
         };
@@ -341,24 +323,32 @@ impl<'a> Parser<'a> {
 
     fn parse_variable(&mut self, line: &str) -> Result<(), ParseError> {
         if let Some((key, value)) = line.split_once('=') {
-            self.manifest
-                .variables
-                .insert(key.trim().to_string(), value.trim().to_string());
+            let value = self.eval_binding(value.trim_start())?;
+            self.manifest.variables.insert(key.trim().to_owned(), value);
         }
         Ok(())
     }
 
-    fn expand_path(&self, path: &str) -> String {
-        // Handle $var and ${var} expansion for path variables
-        // Note: Full variable expansion (including $in, $out, etc.) happens later
-        // in the graph construction phase. This only expands manifest-level
-        // global variables for path components.
-        let mut result = path.to_string();
-        for (key, value) in &self.manifest.variables {
-            result = result.replace(&format!("${}", key), value);
-            result = result.replace(&format!("${{{}}}", key), value);
+    fn eval_binding(&self, value: &str) -> Result<String, ParseError> {
+        expand(value, |key, out| {
+            if let Some(value) = self.manifest.variables.get(key) {
+                out.push_str(value);
+            }
+        })
+        .map_err(|message| ParseError::Syntax {
+            line: self.current_line,
+            message: message.to_owned(),
+        })
+    }
+
+    fn include_path(&self, line: &str) -> Result<String, ParseError> {
+        let mut reader = PathReader::new(line, self.current_line, &self.manifest.variables);
+        let mut paths = reader.read_paths()?;
+        reader.finish()?;
+        if paths.len() != 1 {
+            return Err(reader.error("expected one include path"));
         }
-        result
+        Ok(paths.remove(0))
     }
 
     fn resolve_path(&self, path: &str) -> PathBuf {
@@ -405,6 +395,98 @@ build foo.o: cc foo.c | header.h
         assert_eq!(build.rule, "cc");
         assert_eq!(build.inputs, vec!["foo.c"]);
         assert_eq!(build.implicit_deps, vec!["header.h"]);
+    }
+
+    #[test]
+    fn cmake_drive_letters_are_not_build_separators() {
+        let manifest = parse(
+            "build build.ninja C$:/build/cmake_install.cmake: RERUN_CMAKE | C$:/Program$ Files/CMake/module.cmake\n\
+             build C$:/Program$ Files/CMake/module.cmake C$:/src/CMakeLists.txt: phony\n",
+        )
+        .unwrap();
+        let rerun = &manifest.builds[0];
+        assert_eq!(
+            rerun.outputs,
+            ["build.ninja", "C:/build/cmake_install.cmake"]
+        );
+        assert_eq!(rerun.rule, "RERUN_CMAKE");
+        assert_eq!(rerun.implicit_deps, ["C:/Program Files/CMake/module.cmake"]);
+        assert_eq!(
+            manifest.builds[1].outputs,
+            [
+                "C:/Program Files/CMake/module.cmake",
+                "C:/src/CMakeLists.txt"
+            ]
+        );
+        crate::graph::Graph::from_manifest(&manifest).unwrap();
+    }
+
+    #[test]
+    fn escaped_paths_and_bindings_are_evaluated_once() {
+        let manifest = parse(
+            r#"dir = C$:/out$ files
+dir.name = $dir/sub
+build ${dir.name}/$$obj|$dir/file$:.d: cc $src/file$ 1.c|$$one two$$$ three||$dir/stamp
+  src = D$:/source$ code
+default ${dir.name}/$$obj $dir/file$:.d
+"#,
+        )
+        .unwrap();
+        let edge = &manifest.builds[0];
+        assert_eq!(edge.outputs, ["C:/out files/sub/$obj"]);
+        assert_eq!(edge.implicit_outputs, ["C:/out files/file:.d"]);
+        assert_eq!(edge.inputs, ["D:/source code/file 1.c"]);
+        assert_eq!(edge.implicit_deps, ["$one", "two$ three"]);
+        assert_eq!(edge.order_only_deps, ["C:/out files/stamp"]);
+        assert_eq!(
+            manifest.defaults,
+            ["C:/out files/sub/$obj", "C:/out files/file:.d"]
+        );
+    }
+
+    #[test]
+    fn escaped_dollars_before_delimiters_and_continuations() {
+        let manifest = parse("build price$$: phony part$\r\n  two abc$$$\n   def\n").unwrap();
+        assert_eq!(manifest.builds[0].outputs, ["price$"]);
+        assert_eq!(manifest.builds[0].inputs, ["parttwo", "abc$def"]);
+    }
+
+    #[test]
+    fn include_and_subninja_use_the_same_path_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("build.ninja");
+        std::fs::write(
+            &path,
+            "include common$ rules.ninja\nsubninja $$sub$ file.ninja\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("common rules.ninja"),
+            "dir = C$:/out$ files\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("$sub file.ninja"),
+            "build $dir/app: phony\n",
+        )
+        .unwrap();
+        let manifest = parse_file(&path).unwrap();
+        assert_eq!(manifest.builds[0].outputs, ["C:/out files/app"]);
+    }
+
+    #[test]
+    fn invalid_escapes_and_missing_separators_are_errors() {
+        for line in [
+            "build x$!: phony",
+            "build x$: phony",
+            "build ${x: phony",
+            "build $missing: phony",
+        ] {
+            assert!(
+                matches!(parse(line), Err(ParseError::Syntax { line: 1, .. })),
+                "{line}"
+            );
+        }
     }
 
     #[test]

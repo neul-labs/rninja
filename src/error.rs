@@ -44,6 +44,9 @@ pub enum GraphError {
 
     #[error("multiple rules generate '{output}'")]
     DuplicateOutput { output: String },
+
+    #[error("{0}")]
+    InvalidBinding(&'static str),
 }
 
 #[derive(Error, Debug)]

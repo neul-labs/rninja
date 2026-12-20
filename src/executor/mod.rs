@@ -165,6 +165,7 @@ impl NodeState {
             // From Pending
             (NodeState::Pending, NodeState::Ready)
             | (NodeState::Pending, NodeState::Running)
+            | (NodeState::Pending, NodeState::Completed) // restored from cache
             | (NodeState::Pending, NodeState::Cancelled) => Ok(new),
             // From Ready
             (NodeState::Ready, NodeState::Running) | (NodeState::Ready, NodeState::Cancelled) => {
@@ -283,14 +284,10 @@ impl BuildState {
         })
     }
 
-    fn deps_ready(&self, deps: &[String], graph: &Graph) -> bool {
+    fn deps_ready(&self, deps: &[String], needs_build: &HashSet<String>) -> bool {
         let states = self.node_states.lock();
-        deps.iter().all(|d| {
-            matches!(
-                states.get(d).copied(),
-                Some(NodeState::Completed) | Some(NodeState::Ready) | Some(NodeState::Running)
-            ) || graph.get_node(d).map(|n| n.is_source).unwrap_or(true)
-        })
+        deps.iter()
+            .all(|d| !needs_build.contains(d) || states.get(d) == Some(&NodeState::Completed))
     }
 
     fn next_progress(&self) -> usize {
@@ -429,10 +426,14 @@ impl Executor {
         // Filter to nodes that need rebuilding
         let mut needs_build: HashSet<String> = HashSet::new();
 
-        // Mark nodes that need building (reverse order to propagate dirty state)
-        for node in topo_order.iter().rev() {
-            let needs_it =
-                node.needs_rebuild() || node.deps.iter().any(|d| needs_build.contains(d));
+        // Dependencies precede their consumers. Propagate changes through
+        // normal inputs only, but wait for order-only inputs when scheduling.
+        for node in &topo_order {
+            let needs_it = node.needs_rebuild()
+                || node
+                    .dirty_check_deps()
+                    .iter()
+                    .any(|d| needs_build.contains(d));
 
             if needs_it && !node.is_source {
                 needs_build.insert(node.path.clone());
@@ -508,11 +509,11 @@ impl Executor {
             for node in pending {
                 if state.has_failed_dep(&node.deps) {
                     // Skip nodes with failed dependencies
-                    state.mark_failed(&node.path);
+                    state.mark_cancelled(&node.path);
                     continue;
                 }
 
-                if state.deps_ready(&node.deps, graph) {
+                if state.deps_ready(&node.deps, &needs_build) {
                     ready.push(node);
                 } else {
                     still_pending.push(node);
@@ -674,8 +675,11 @@ impl Executor {
             }
 
             // If nothing is ready and we have pending handles, wait for some to complete
-            if pending.is_empty() && handles.is_empty() {
-                break;
+            if !spawned_any && handles.is_empty() {
+                if pending.is_empty() {
+                    break;
+                }
+                return Err(ExecError::SubcommandFailed);
             }
 
             if !handles.is_empty() && (pending.is_empty() || !spawned_any) {
@@ -760,7 +764,7 @@ impl Executor {
             .and_then(|m| m.modified())
             .ok();
 
-        for dep in &node.deps {
+        for dep in node.dirty_check_deps() {
             let dep_mtime = std::path::Path::new(dep)
                 .metadata()
                 .and_then(|m| m.modified())
@@ -848,21 +852,7 @@ async fn execute_node_async(
         tokio::fs::write(rsp, content).await?;
     }
 
-    let shell = if cfg!(target_os = "windows") {
-        "cmd"
-    } else {
-        "sh"
-    };
-    let shell_arg = if cfg!(target_os = "windows") {
-        "/C"
-    } else {
-        "-c"
-    };
-
-    // Execute the command
-    let output = Command::new(shell)
-        .arg(shell_arg)
-        .arg(command)
+    let output = Command::from(runner::build_command(command))
         .output()
         .await?;
 
@@ -923,5 +913,66 @@ async fn execute_node_async(
             command: command.to_string(),
             code,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consumers_wait_for_finished_inputs_but_skip_clean_ones() {
+        let state = BuildState::new(
+            2,
+            3,
+            &HashMap::new(),
+            OutputMode::Human,
+            Arc::new(BuildTrace::new(false)),
+        );
+        let deps = [
+            "main.o".to_string(),
+            "lib.a".to_string(),
+            "cached.o".to_string(),
+        ];
+        let work = HashSet::from(["lib.a".to_string(), "cached.o".to_string()]);
+        state.mark_completed("cached.o");
+        assert!(!state.deps_ready(&deps, &work));
+        state.mark_ready("lib.a");
+        assert!(!state.deps_ready(&deps, &work));
+        state.mark_running("lib.a");
+        assert!(!state.deps_ready(&deps, &work));
+        state.mark_completed("lib.a");
+        assert!(state.deps_ready(&deps, &work));
+    }
+
+    #[test]
+    fn missing_object_rebuilds_library_and_binary_but_not_order_only_consumer() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["main.o", "lib.a", "app"] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        let manifest = crate::parser::parse(&format!(
+            "dir = {}\n\
+             rule build_file\n  command = echo $out\n\
+             build $dir/lib.o: build_file\n\
+             build $dir/lib.a: build_file $dir/lib.o\n\
+             build $dir/main.o: build_file || $dir/lib.o\n\
+             build $dir/app: build_file $dir/main.o | $dir/lib.a\n\
+             default $dir/app\n",
+            dir.path().display().to_string().replace('$', "$$")
+        ))
+        .unwrap();
+        let graph = Graph::from_manifest(&manifest).unwrap();
+        let executor = Executor::new(Config {
+            dry_run: true,
+            cache_config: CacheConfig {
+                enabled: false,
+                cache_dir: dir.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let stats = executor.run(&graph, &[&manifest.defaults[0]]).unwrap();
+        assert_eq!(stats.finished, 3);
     }
 }

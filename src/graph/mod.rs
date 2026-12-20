@@ -123,8 +123,15 @@ impl Graph {
             };
 
             let rule = manifest.rules.get(&build.rule);
-            let command = graph.expand_command(build, rule);
-            let description = graph.expand_description(build, rule);
+            let expand = |s: Option<&String>, quote| {
+                s.map(|s| graph.expand_var(s, build, rule, quote))
+                    .transpose()
+            };
+            let command = expand(rule.and_then(|r| r.command.as_ref()), true)?;
+            let description = expand(rule.and_then(|r| r.description.as_ref()), true)?;
+            let depfile = expand(rule.and_then(|r| r.depfile.as_ref()), false)?.unwrap_or_default();
+            let rspfile = expand(rule.and_then(|r| r.rspfile.as_ref()), false)?;
+            let rspfile_content = expand(rule.and_then(|r| r.rspfile_content.as_ref()), true)?;
 
             // Pre-compute command hash for fast up-to-date checking
             let command_hash = command.as_ref().map(|c| hash_command(c)).unwrap_or(0);
@@ -136,23 +143,16 @@ impl Graph {
                     command_hash,
                     description: description.clone(),
                     deps: build.all_deps().map(|s| s.to_string()).collect(),
+                    order_only_count: build.order_only_deps.len(),
                     rule: build.rule.clone(),
                     is_phony: build.rule == "phony",
                     is_source: false,
                     restat: rule.map(|r| r.restat).unwrap_or(false),
-                    depfile: graph.expand_var(
-                        rule.and_then(|r| r.depfile.as_deref()).unwrap_or(""),
-                        build,
-                        rule,
-                    ),
+                    depfile: depfile.clone(),
                     pool: rule.and_then(|r| r.pool.clone()),
                     generator: rule.map(|r| r.generator).unwrap_or(false),
-                    rspfile: rule
-                        .and_then(|r| r.rspfile.as_deref())
-                        .map(|s| graph.expand_var(s, build, rule)),
-                    rspfile_content: rule
-                        .and_then(|r| r.rspfile_content.as_deref())
-                        .map(|s| graph.expand_var(s, build, rule)),
+                    rspfile: rspfile.clone(),
+                    rspfile_content: rspfile_content.clone(),
                 };
 
                 graph.nodes.insert(output.to_string(), node);
@@ -405,72 +405,78 @@ impl Graph {
         Ok(())
     }
 
-    /// Expand the command for a build edge
-    fn expand_command(&self, build: &Build, rule: Option<&Rule>) -> Option<String> {
-        let cmd = rule?.command.as_ref()?;
-        Some(self.expand_var(cmd, build, rule))
-    }
-
-    /// Expand the description for a build edge
-    fn expand_description(&self, build: &Build, rule: Option<&Rule>) -> Option<String> {
-        let desc = rule?.description.as_ref()?;
-        Some(self.expand_var(desc, build, rule))
-    }
-
-    /// Expand variables in a string
-    ///
-    /// Variable expansion order (later sources override earlier ones):
-    /// 1. Built-in variables ($in, $out, $in_newline, $first_input, $first_output)
-    /// 2. Build-specific variables (from build.ninja build statements)
-    /// 3. Rule variables (from rule definitions in build.ninja)
-    /// 4. Global variables (from top-level assignments in build.ninja)
-    /// 5. Escape sequences ($$ -> $, $space, $:)
-    ///
-    /// Note: Expansion is single-pass. Variable values containing $var references
-    /// will not be recursively expanded. Use unique variable names to avoid conflicts.
-    fn expand_var(&self, s: &str, build: &Build, rule: Option<&Rule>) -> String {
-        let mut result = s.to_string();
-
-        // 1. Built-in variables
-        let in_str = build.inputs.join(" ");
-        let out_str = build.outputs.join(" ");
-        let in_first = build.inputs.first().map(|s| s.as_str()).unwrap_or("");
-        let out_first = build.outputs.first().map(|s| s.as_str()).unwrap_or("");
-
-        result = result.replace("$in", &in_str);
-        result = result.replace("${in}", &in_str);
-        result = result.replace("$out", &out_str);
-        result = result.replace("${out}", &out_str);
-        result = result.replace("$in_newline", &build.inputs.join("\n"));
-        result = result.replace("$first_input", in_first);
-        result = result.replace("$first_output", out_first);
-
-        // 2. Build-specific variables (highest priority - can override rule/global vars)
-        for (key, value) in &build.variables {
-            result = result.replace(&format!("${}", key), value);
-            result = result.replace(&format!("${{{}}}", key), value);
-        }
-
-        // 3. Rule variables
-        if let Some(rule) = rule {
-            for (key, value) in &rule.variables {
-                result = result.replace(&format!("${}", key), value);
-                result = result.replace(&format!("${{{}}}", key), value);
+    /// Evaluate rule bindings once. An unbound name contributes no text.
+    fn expand_var(
+        &self,
+        s: &str,
+        build: &Build,
+        rule: Option<&Rule>,
+        quote: bool,
+    ) -> Result<String, GraphError> {
+        crate::parser::expand(s, |key, result| {
+            let paths = match key {
+                "in" | "in_newline" => &build.inputs[..],
+                "out" => &build.outputs[..],
+                "first_input" => &build.inputs[..build.inputs.len().min(1)],
+                "first_output" => &build.outputs[..build.outputs.len().min(1)],
+                _ => {
+                    if let Some(value) = build
+                        .variables
+                        .get(key)
+                        .or_else(|| rule.and_then(|r| r.variables.get(key)))
+                        .or_else(|| self.variables.get(key))
+                    {
+                        result.push_str(value);
+                    }
+                    return;
+                }
+            };
+            for (index, path) in paths.iter().enumerate() {
+                if index > 0 {
+                    result.push(if key == "in_newline" { '\n' } else { ' ' });
+                }
+                if quote {
+                    append_quoted_path(result, path);
+                } else {
+                    result.push_str(path);
+                }
             }
+        })
+        .map_err(GraphError::InvalidBinding)
+    }
+}
+
+#[cfg(windows)]
+fn append_quoted_path(out: &mut String, path: &str) {
+    if !path.contains([' ', '"']) {
+        out.push_str(path);
+        return;
+    }
+    out.push('"');
+    let mut backslashes = 0;
+    for ch in path.chars() {
+        // Double backslashes before a quote, including the closing quote.
+        if ch == '"' {
+            out.extend(std::iter::repeat_n('\\', backslashes + 1));
         }
+        backslashes = if ch == '\\' { backslashes + 1 } else { 0 };
+        out.push(ch);
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes));
+    out.push('"');
+}
 
-        // 4. Global variables (lowest priority custom variables)
-        for (key, value) in &self.variables {
-            result = result.replace(&format!("${}", key), value);
-            result = result.replace(&format!("${{{}}}", key), value);
-        }
-
-        // 5. Escape sequences (processed last)
-        result = result.replace("$$", "$");
-        result = result.replace("$ ", " ");
-        result = result.replace("$:", ":");
-
-        result
+#[cfg(not(windows))]
+fn append_quoted_path(out: &mut String, path: &str) {
+    if path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_+-./".contains(c))
+    {
+        out.push_str(path);
+    } else {
+        out.push('\'');
+        out.push_str(&path.replace('\'', "'\\''"));
+        out.push('\'');
     }
 }
 
@@ -486,6 +492,40 @@ fn escape_dot_label(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::parser;
+
+    #[test]
+    fn command_expansion_uses_complete_names_and_preserves_literal_dollars() {
+        let manifest = parser::parse(
+            r#"
+prefix = cc
+rule cc
+    command = ${LAUNCHER}${CODE_CHECK}$prefix $FLAGS $in $in_newline $out $$in $input
+build obj: cc a b | implicit || order
+    FLAGS = -Wall
+"#,
+        )
+        .unwrap();
+        let graph = Graph::from_manifest(&manifest).unwrap();
+        assert_eq!(
+            graph.get_node("obj").unwrap().command.as_deref(),
+            Some("cc -Wall a b a\nb obj $in ")
+        );
+    }
+
+    #[test]
+    fn command_paths_are_quoted_but_depfile_paths_are_raw() {
+        let manifest = parser::parse("rule cc\n  command = cc $in -o $out\n  depfile = $out.d\nbuild my$ obj: cc my$ file.c\n").unwrap();
+        let graph = Graph::from_manifest(&manifest).unwrap();
+        let node = graph.get_node("my obj").unwrap();
+        assert_eq!(node.depfile, "my obj.d");
+        #[cfg(windows)]
+        assert_eq!(
+            node.command.as_deref(),
+            Some(r#"cc "my file.c" -o "my obj""#)
+        );
+        #[cfg(not(windows))]
+        assert_eq!(node.command.as_deref(), Some("cc 'my file.c' -o 'my obj'"));
+    }
 
     #[test]
     fn test_simple_graph() {
