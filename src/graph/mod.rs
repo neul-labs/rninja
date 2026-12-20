@@ -143,7 +143,6 @@ impl Graph {
                     command_hash,
                     description: description.clone(),
                     deps: build.all_deps().map(|s| s.to_string()).collect(),
-                    order_only_count: build.order_only_deps.len(),
                     rule: build.rule.clone(),
                     is_phony: build.rule == "phony",
                     is_source: false,

@@ -11,8 +11,6 @@ pub struct Node {
     pub description: Option<String>,
     /// Dependencies (paths of other nodes)
     pub deps: Vec<String>,
-    /// Trailing dependencies that affect scheduling but not freshness.
-    pub order_only_count: usize,
     /// Rule name
     pub rule: String,
     /// Is this a phony target?
@@ -34,10 +32,6 @@ pub struct Node {
 }
 
 impl Node {
-    pub fn dirty_check_deps(&self) -> &[String] {
-        &self.deps[..self.deps.len() - self.order_only_count]
-    }
-
     /// Check if this node needs to be rebuilt
     pub fn needs_rebuild(&self) -> bool {
         if self.is_phony {
@@ -60,7 +54,7 @@ impl Node {
             Err(_) => return true,
         };
 
-        for dep in self.dirty_check_deps() {
+        for dep in &self.deps {
             let dep_path = std::path::Path::new(dep);
             if let Ok(meta) = dep_path.metadata() {
                 if let Ok(dep_mtime) = meta.modified() {

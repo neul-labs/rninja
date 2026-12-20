@@ -317,7 +317,7 @@ pub fn quick_uptodate_check(
     for node in &order {
         if !node.is_source && !node.is_phony {
             nodes_to_check.push((node.path.as_str(), node));
-            total_paths += 1 + node.dirty_check_deps().len();
+            total_paths += 1 + node.deps.len();
         }
     }
 
@@ -354,7 +354,7 @@ fn quick_uptodate_check_sequential(
         }
 
         // Check all inputs are older than output
-        for dep in node.dirty_check_deps() {
+        for dep in &node.deps {
             let dep_path = Path::new(dep.as_str());
             if let Some(dep_mtime) = mtime_cache.get(dep_path) {
                 if dep_mtime > output_mtime {
@@ -378,7 +378,7 @@ fn quick_uptodate_check_parallel(
     let mut all_paths: Vec<&str> = Vec::with_capacity(nodes_to_check.len() * 3);
     for (output, node) in &nodes_to_check {
         all_paths.push(*output);
-        for dep in node.dirty_check_deps() {
+        for dep in &node.deps {
             all_paths.push(dep.as_str());
         }
     }
@@ -407,7 +407,7 @@ fn quick_uptodate_check_parallel(
         }
 
         // Check all inputs are older than output
-        for dep in node.dirty_check_deps() {
+        for dep in &node.deps {
             if let Some(Some(dep_mtime)) = mtimes.get(dep.as_str()) {
                 if *dep_mtime > output_mtime {
                     return false;
