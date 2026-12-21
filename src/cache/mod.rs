@@ -164,6 +164,9 @@ impl Cache {
 
     /// Compute the cache key for a build action
     ///
+    /// Returns `Ok(None)` when a declared input is missing: such an action
+    /// must be neither looked up nor stored.
+    ///
     /// # Errors
     ///
     /// Returns `CacheError::HashError` if file hashing fails.
@@ -172,7 +175,7 @@ impl Cache {
         command: &str,
         inputs: &[&Path],
         env_vars: &[(&str, &str)],
-    ) -> Result<String, CacheError> {
+    ) -> Result<Option<String>, CacheError> {
         hasher::compute_action_key(command, inputs, env_vars)
             .map_err(|e| CacheError::HashError(e.to_string()))
     }

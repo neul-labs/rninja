@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Stale cache hits from missing inputs** (#39): an action is no longer looked up in or stored to the cache when one of its declared inputs is missing while its key is computed. Before, the missing input was left out of the key, so a cached output could be restored even though that input had changed. Phony inputs now count as the files they stand for.
+- **Stale cache hits from depfile headers** (#41): headers listed in an action's depfile are now part of its cache key, so editing a header that only the depfile mentions no longer restores a stale object. An action whose depfile does not exist yet (its first build) or that uses `deps = msvc` is not cached. The key format is now v3.
+- **Cache key format versioned**: action keys now include a key-format version (v2). Cache entries written by earlier versions no longer match and are rebuilt on first use, so no manual cache clear is needed after upgrading. They stay on disk until `rninja -t cache-gc` removes them once they pass the configured maximum age; delete the cache directory to reclaim the space sooner.
+
 ## [0.1.3] - 2026-05-10
 
 ### Fixed

@@ -130,6 +130,8 @@ impl Graph {
             let command = expand(rule.and_then(|r| r.command.as_ref()), true)?;
             let description = expand(rule.and_then(|r| r.description.as_ref()), true)?;
             let depfile = expand(rule.and_then(|r| r.depfile.as_ref()), false)?.unwrap_or_default();
+            let deps_style =
+                expand(rule.and_then(|r| r.deps.as_ref()), false)?.filter(|s| !s.is_empty());
             let rspfile = expand(rule.and_then(|r| r.rspfile.as_ref()), false)?;
             let rspfile_content = expand(rule.and_then(|r| r.rspfile_content.as_ref()), true)?;
 
@@ -149,6 +151,7 @@ impl Graph {
                     is_source: false,
                     restat: rule.map(|r| r.restat).unwrap_or(false),
                     depfile: depfile.clone(),
+                    deps_style: deps_style.clone(),
                     pool: rule.and_then(|r| r.pool.clone()),
                     generator: rule.map(|r| r.generator).unwrap_or(false),
                     rspfile: rspfile.clone(),
