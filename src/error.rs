@@ -57,6 +57,9 @@ pub enum ExecError {
     #[error("subcommand failed")]
     SubcommandFailed,
 
+    #[error("build stalled: {0}")]
+    BuildStalled(String),
+
     #[error("failed to spawn command: {0}")]
     SpawnError(#[from] std::io::Error),
 
