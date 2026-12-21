@@ -23,6 +23,18 @@ cmake -G Ninja -B build
 rninja -C build
 ```
 
+### Windows paths
+
+CMake writes `C:/Program Files` as `C$:/Program$ Files` in Ninja path lists.
+rninja reads the escaped drive colon and space as part of one path. Leave
+the generated files unchanged. In PowerShell, quote a path containing spaces
+as usual.
+
+```powershell
+cmake -G Ninja -B "build dir"
+rninja -C "build dir"
+```
+
 ### Specify rninja Explicitly
 
 ```bash
