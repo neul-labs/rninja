@@ -557,7 +557,6 @@ impl Executor {
                 let rspfile = node.rspfile.clone();
                 let rspfile_content = node.rspfile_content.clone();
                 let pool = node.pool.clone();
-                let deps = node.deps.clone();
 
                 // Collect environment variables that affect the build
                 let env_vars = collect_relevant_env_vars();
@@ -567,10 +566,11 @@ impl Executor {
                 // Compute cache key
                 let cache_key = if let (Some(cache), Some(cmd)) = (&self.cache, &command) {
                     if !is_phony {
+                        let key_inputs = cache_key_inputs(graph, node);
                         let input_paths: Vec<_> =
-                            deps.iter().map(|d| Path::new(d.as_str())).collect();
+                            key_inputs.iter().map(|d| Path::new(d.as_str())).collect();
                         match cache.action_key(cmd, &input_paths, &env_refs) {
-                            Ok(key) => Some(key),
+                            Ok(key) => key,
                             Err(e) => {
                                 tracing::warn!("Failed to compute cache key: {}", e);
                                 None
@@ -935,6 +935,31 @@ async fn execute_node_async(
     }
 }
 
+/// Files whose content goes into a node's cache key.
+///
+/// Phony inputs with inputs of their own are replaced by those inputs
+/// (recursively). An input-less phony (`build x: phony`) stands for a file
+/// that may or may not exist, so it counts only when it exists. Every other
+/// input is a file that must exist when the key is computed.
+fn cache_key_inputs(graph: &Graph, node: &Node) -> Vec<String> {
+    let mut inputs = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack: Vec<&str> = node.deps.iter().rev().map(String::as_str).collect();
+    while let Some(dep) = stack.pop() {
+        if !seen.insert(dep) {
+            continue;
+        }
+        match graph.get_node(dep) {
+            Some(n) if n.is_phony && !n.deps.is_empty() => {
+                stack.extend(n.deps.iter().rev().map(String::as_str))
+            }
+            Some(n) if n.is_phony && !Path::new(dep).exists() => {}
+            _ => inputs.push(dep.to_string()),
+        }
+    }
+    inputs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1020,5 +1045,70 @@ mod tests {
         });
         let stats = executor.run(&graph, &[&manifest.defaults[0]]).unwrap();
         assert_eq!(stats.finished, 3);
+    }
+
+    fn cached_executor(dir: &Path) -> Executor {
+        Executor::new(Config {
+            cache_config: CacheConfig {
+                enabled: true,
+                cache_dir: dir.join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn missing_input_is_neither_restored_nor_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        // gen.h is declared as an output but its command never writes it, so
+        // it is still missing when app's key is computed.
+        let manifest = crate::parser::parse(&format!(
+            "dir = {}\n\
+             rule noop\n  command = echo skipped\n\
+             rule write\n  command = echo built > $out\n\
+             build $dir/gen.h: noop\n\
+             build $dir/app: write $dir/gen.h\n\
+             default $dir/app\n",
+            dir.path().display().to_string().replace('$', "$$")
+        ))
+        .unwrap();
+        let graph = Graph::from_manifest(&manifest).unwrap();
+        let executor = cached_executor(dir.path());
+        executor.run(&graph, &[&manifest.defaults[0]]).unwrap();
+        assert!(dir.path().join("app").exists());
+        assert!(!dir.path().join("gen.h").exists());
+
+        // Only gen.h (which has no inputs) is looked up and stored; app is
+        // skipped because its key would not depend on gen.h.
+        let stats = executor.cache.as_ref().unwrap().stats();
+        assert_eq!(stats.stores, 1, "app must not be stored without gen.h");
+        assert_eq!(stats.hits + stats.misses, 1, "app must not be looked up");
+    }
+
+    #[test]
+    fn phony_inputs_are_keyed_by_what_they_stand_for() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.c"), "a").unwrap();
+        let manifest = crate::parser::parse(&format!(
+            "dir = {}\n\
+             rule write\n  command = echo built > $out\n\
+             build srcs: phony $dir/a.c || always\n\
+             build always: phony\n\
+             build $dir/app: write srcs\n\
+             default $dir/app\n",
+            dir.path().display().to_string().replace('$', "$$")
+        ))
+        .unwrap();
+        let graph = Graph::from_manifest(&manifest).unwrap();
+        let app = graph.get_node(&manifest.defaults[0]).unwrap();
+        assert_eq!(
+            cache_key_inputs(&graph, app),
+            vec![format!("{}/a.c", dir.path().display())]
+        );
+
+        let executor = cached_executor(dir.path());
+        executor.run(&graph, &[&manifest.defaults[0]]).unwrap();
+        assert_eq!(executor.cache.as_ref().unwrap().stats().stores, 1);
     }
 }
