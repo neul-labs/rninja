@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `rninja-cached` reads server tokens from a file with `--tokens-file` / `RNINJA_SERVER_TOKENS_FILE` ([#29](https://github.com/neul-labs/rninja/pull/29)).
+- Daemon status reports persisted cache usage ([#32](https://github.com/neul-labs/rninja/pull/32)).
+- `rninja -t cache-gc` prints a summary and honours `--json` ([#12](https://github.com/neul-labs/rninja/pull/12)).
+- In `--json` mode, fatal errors are emitted as a JSON error event ([#13](https://github.com/neul-labs/rninja/pull/13)).
+
+### Changed
+- `-w` takes Ninja's warning flags (`dupbuild=err`, `phonycycle=err`, `list`, ...) instead of a log file path ([#31](https://github.com/neul-labs/rninja/pull/31)).
+- `-d` can be repeated, `-d list` is implemented, and unknown debug modes are rejected ([#19](https://github.com/neul-labs/rninja/pull/19)).
+
+### Fixed
+- Dependent commands wait for rebuilt inputs before they are scheduled; order-only inputs no longer trigger rebuilds ([#38](https://github.com/neul-labs/rninja/pull/38)).
+- Escaped Ninja paths are parsed correctly and Windows command quoting is preserved, fixing CMake-generated Windows builds ([#34](https://github.com/neul-labs/rninja/pull/34)).
+
 ## [0.1.3] - 2026-05-10
 
 ### Fixed
@@ -64,5 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 2-5x faster warm incremental builds with caching
 - 1.3-2x faster cold builds with improved parallelism
 
+[Unreleased]: https://github.com/neul-labs/rninja/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/neul-labs/rninja/releases/tag/v0.1.3
+[0.1.2]: https://github.com/neul-labs/rninja/releases/tag/v0.1.2
 [0.1.1]: https://github.com/neul-labs/rninja/releases/tag/v0.1.1
 [0.1.0]: https://github.com/neul-labs/rninja/releases/tag/v0.1.0
