@@ -23,6 +23,8 @@ pub struct Node {
     pub restat: bool,
     /// Path to depfile for discovered dependencies
     pub depfile: String,
+    /// Dependency style from the rule's `deps` (`gcc` or `msvc`), if any
+    pub deps_style: Option<String>,
     /// Pool name for parallelism limiting
     pub pool: Option<String>,
     /// Is this a generator rule?

@@ -11,15 +11,17 @@ use tracing::debug;
 /// It is mixed into every key, so bumping it makes entries written by an
 /// older key format unreachable. Version 2 stopped hashing actions whose
 /// inputs were missing; keys from version 1 could omit inputs and must
-/// never match again.
-pub const ACTION_KEY_VERSION: u32 = 2;
+/// never match again. Version 3 added the headers listed in an action's
+/// depfile; keys from version 2 did not depend on them.
+pub const ACTION_KEY_VERSION: u32 = 3;
 
 /// Compute a cache key for a build action
 ///
 /// The key is based on:
 /// - The key-format version ([`ACTION_KEY_VERSION`])
 /// - The command string
-/// - Content hashes of all input files
+/// - Content hashes of all input files, including headers discovered
+///   through a depfile (the caller passes those in `inputs`)
 /// - Relevant environment variables
 ///
 /// Returns `Ok(None)` when a declared input does not exist. A key computed

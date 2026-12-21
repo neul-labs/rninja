@@ -566,15 +566,23 @@ impl Executor {
                 // Compute cache key
                 let cache_key = if let (Some(cache), Some(cmd)) = (&self.cache, &command) {
                     if !is_phony {
-                        let key_inputs = cache_key_inputs(graph, node);
-                        let input_paths: Vec<_> =
-                            key_inputs.iter().map(|d| Path::new(d.as_str())).collect();
-                        match cache.action_key(cmd, &input_paths, &env_refs) {
-                            Ok(key) => key,
-                            Err(e) => {
-                                tracing::warn!("Failed to compute cache key: {}", e);
-                                None
+                        match discovered_deps(node) {
+                            Some(discovered) => {
+                                let mut key_inputs = cache_key_inputs(graph, node);
+                                key_inputs.extend(discovered);
+                                key_inputs.sort();
+                                key_inputs.dedup();
+                                let input_paths: Vec<_> =
+                                    key_inputs.iter().map(|d| Path::new(d.as_str())).collect();
+                                match cache.action_key(cmd, &input_paths, &env_refs) {
+                                    Ok(key) => key,
+                                    Err(e) => {
+                                        tracing::warn!("Failed to compute cache key: {}", e);
+                                        None
+                                    }
+                                }
                             }
+                            None => None,
                         }
                     } else {
                         None
@@ -960,6 +968,41 @@ fn cache_key_inputs(graph: &Graph, node: &Node) -> Vec<String> {
     inputs
 }
 
+/// Headers and other files a node's depfile says it read on its last run.
+///
+/// They go into the cache key, so editing a header that only the depfile
+/// lists changes the key. Returns `None` when the node discovers
+/// dependencies but they are not known: the depfile is missing or
+/// unreadable (for example before the first build), or the rule uses
+/// `deps = msvc`, whose includes rninja does not record. Such a node must
+/// not be looked up in or stored to the cache.
+///
+/// The depfile from the previous run is enough: if every file it lists is
+/// unchanged, the command reads the same files again, and if one of them
+/// changed, the key changes too.
+fn discovered_deps(node: &Node) -> Option<Vec<String>> {
+    if node.deps_style.as_deref() == Some("msvc") {
+        debug!(
+            "Not caching {}: deps = msvc includes are not recorded",
+            node.path
+        );
+        return None;
+    }
+    if node.depfile.is_empty() {
+        return Some(Vec::new());
+    }
+    match depfile::parse(&node.depfile) {
+        Ok(parsed) => Some(parsed.deps.into_iter().collect()),
+        Err(e) => {
+            debug!(
+                "Not caching {}: depfile {} not readable: {}",
+                node.path, node.depfile, e
+            );
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1110,5 +1153,91 @@ mod tests {
         let executor = cached_executor(dir.path());
         executor.run(&graph, &[&manifest.defaults[0]]).unwrap();
         assert_eq!(executor.cache.as_ref().unwrap().stats().stores, 1);
+    }
+
+    #[test]
+    fn header_known_only_from_depfile_is_in_cache_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().display().to_string();
+        std::fs::write(dir.path().join("a.c"), "source\n").unwrap();
+        std::fs::write(dir.path().join("foo.h"), "header v1\n").unwrap();
+        // The command "compiles" a.c, reads foo.h, and writes a depfile that
+        // lists foo.h. The manifest itself never mentions foo.h.
+        let manifest = crate::parser::parse(&format!(
+            "dir = {}\n\
+             rule cc\n  command = cat $in $dir/foo.h > $out && echo $out: $in $dir/foo.h > $out.d\n  depfile = $out.d\n  deps = gcc\n\
+             build $dir/a.o: cc $dir/a.c\n\
+             default $dir/a.o\n",
+            d.replace('$', "$$")
+        ))
+        .unwrap();
+        let graph = Graph::from_manifest(&manifest).unwrap();
+        let target = &manifest.defaults[0];
+        let obj = dir.path().join("a.o");
+        let executor = cached_executor(dir.path());
+        let stats = || executor.cache.as_ref().unwrap().stats();
+
+        // First build: no depfile yet, so the headers are unknown and the
+        // action is neither looked up nor stored.
+        executor.run(&graph, &[target]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&obj).unwrap(),
+            "source\nheader v1\n"
+        );
+        assert_eq!(stats().stores, 0);
+        assert_eq!(stats().hits + stats().misses, 0);
+
+        // Second build: the depfile now lists foo.h; the action is keyed on
+        // it and stored.
+        std::fs::remove_file(&obj).unwrap();
+        executor.run(&graph, &[target]).unwrap();
+        assert_eq!(stats().stores, 1);
+
+        // Unchanged header: the object is restored from the cache.
+        std::fs::remove_file(&obj).unwrap();
+        executor.run(&graph, &[target]).unwrap();
+        assert_eq!(stats().hits, 1);
+        assert_eq!(
+            std::fs::read_to_string(&obj).unwrap(),
+            "source\nheader v1\n"
+        );
+
+        // Edit the header that only the depfile lists: the object must be
+        // rebuilt, not restored from the stale entry.
+        std::fs::write(dir.path().join("foo.h"), "header v2\n").unwrap();
+        std::fs::remove_file(&obj).unwrap();
+        executor.run(&graph, &[target]).unwrap();
+        assert_eq!(stats().hits, 1, "stale object restored after header edit");
+        assert_eq!(
+            std::fs::read_to_string(&obj).unwrap(),
+            "source\nheader v2\n"
+        );
+    }
+
+    #[test]
+    fn msvc_deps_are_not_cached() {
+        let node = Node {
+            path: "a.obj".into(),
+            deps_style: Some("msvc".into()),
+            ..Node::default()
+        };
+        assert_eq!(discovered_deps(&node), None);
+    }
+
+    #[test]
+    fn missing_depfile_means_unknown_deps() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node {
+            path: "a.o".into(),
+            depfile: dir.path().join("a.o.d").display().to_string(),
+            deps_style: Some("gcc".into()),
+            ..Node::default()
+        };
+        assert_eq!(discovered_deps(&node), None);
+        let plain = Node {
+            path: "b.o".into(),
+            ..Node::default()
+        };
+        assert_eq!(discovered_deps(&plain), Some(Vec::new()));
     }
 }
