@@ -1155,6 +1155,8 @@ mod tests {
         assert_eq!(executor.cache.as_ref().unwrap().stats().stores, 1);
     }
 
+    // Uses `cat` and `echo $out: ...` in the command, so it needs a POSIX shell.
+    #[cfg(unix)]
     #[test]
     fn header_known_only_from_depfile_is_in_cache_key() {
         let dir = tempfile::tempdir().unwrap();
