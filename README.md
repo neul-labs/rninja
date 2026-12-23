@@ -147,6 +147,8 @@ The local cache uses [sled](https://github.com/spacejam/sled) for metadata and c
 
 ## Contributing
 
+New contributors are welcome. Pick a [good first issue](https://github.com/neul-labs/rninja/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22), comment "I'd like to take this", and see [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and open a PR.
+
 Contributions welcome! Please see our [GitHub repository](https://github.com/neul-labs/rninja) for:
 
 - Bug reports and feature requests
