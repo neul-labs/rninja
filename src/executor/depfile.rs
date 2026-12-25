@@ -26,10 +26,21 @@ fn parse_content(content: &str) -> io::Result<DepfileResult> {
     // Join continuation lines
     let content = content.replace("\\\n", " ").replace("\\\r\n", " ");
 
-    // Split on first colon
-    let (target, deps) = content
-        .split_once(':')
+    // Split on the first colon that ends the target. A colon followed by
+    // anything but whitespace belongs to the path, as in a Windows drive
+    // letter (`C:\obj\a.o: C:\src\a.c`).
+    let sep = content
+        .char_indices()
+        .find(|&(i, c)| {
+            c == ':'
+                && content[i + 1..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace)
+        })
+        .map(|(i, _)| i)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "depfile missing ':'"))?;
+    let (target, deps) = (&content[..sep], &content[sep + 1..]);
 
     result.target = target.trim().to_string();
 
@@ -75,6 +86,16 @@ fn parse_content(content: &str) -> io::Result<DepfileResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_windows_drive_letters() {
+        let content = "C:\\obj\\a.o: C:\\src\\a.c D:\\inc\\b.h\n";
+        let result = parse_content(content).unwrap();
+        assert_eq!(result.target, "C:\\obj\\a.o");
+        assert!(result.deps.contains("C:\\src\\a.c"));
+        assert!(result.deps.contains("D:\\inc\\b.h"));
+        assert_eq!(result.deps.len(), 2);
+    }
 
     #[test]
     fn test_simple_depfile() {

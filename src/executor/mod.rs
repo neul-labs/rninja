@@ -1,9 +1,9 @@
-mod depfile;
+pub(crate) mod depfile;
 mod runner;
 
 use crate::cache::{Cache, CacheConfig};
 use crate::error::ExecError;
-use crate::graph::{Graph, Node};
+use crate::graph::{DiscoveredDirty, Graph, Node};
 use crate::output::{JsonEvent, OutputMode};
 use crate::trace::BuildTrace;
 use parking_lot::Mutex;
@@ -793,6 +793,22 @@ impl Executor {
                 if dep_t > out_t {
                     println!("ninja explain: {} is newer than {}", dep, node.path);
                     return;
+                }
+            }
+        }
+
+        if let Some(reason) = output_mtime.and_then(|t| node.discovered_dep_dirty(t)) {
+            match reason {
+                DiscoveredDirty::MissingDepfile => println!(
+                    "ninja explain: depfile '{}' is missing; dependencies of {} are unknown",
+                    node.depfile, node.path
+                ),
+                DiscoveredDirty::Missing(dep) => println!(
+                    "ninja explain: {} (from depfile) is missing, needed by {}",
+                    dep, node.path
+                ),
+                DiscoveredDirty::Newer(dep) => {
+                    println!("ninja explain: {} is newer than {}", dep, node.path)
                 }
             }
         }
