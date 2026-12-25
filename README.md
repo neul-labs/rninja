@@ -105,12 +105,23 @@ Config files are loaded from:
 
 ### Environment Variables
 
-| Variable | Description |
-|----------|-------------|
-| `RNINJA_CACHE_DIR` | Cache directory location |
-| `RNINJA_CACHE_ENABLED` | Enable/disable caching (`0` or `1`) |
-| `RNINJA_REMOTE_URL` | Remote cache server URL |
-| `RNINJA_CACHE_MODE` | `local`, `remote`, or `both` |
+| Variable | Values | Default |
+|----------|--------|---------|
+| `RNINJA_CACHE_DIR` | Cache directory path | `$XDG_CACHE_HOME/rninja`, else `~/.cache/rninja` |
+| `RNINJA_CACHE_ENABLED` | `0` or `false` disables caching; anything else enables it | Enabled |
+| `RNINJA_CACHE_MODE` | `local`, `remote`, or `auto` (remote first, fall back to local). Setting a remote server and token upgrades `local` to `auto` | `local` |
+| `RNINJA_CACHE_MAX_AGE` | Maximum cache entry age, in seconds | No expiry |
+| `RNINJA_CACHE_MAX_SIZE` | Maximum cache size: bytes, or with a `K`, `M`, or `G` suffix (e.g. `500M`) | No limit |
+| `RNINJA_CACHE_REMOTE_SERVER` | Remote cache server address (e.g. `tcp://cache.example.com:9999`) | None |
+| `RNINJA_CACHE_TOKEN` | Authentication token for the remote cache server | None |
+| `RNINJA_CACHE_PUSH_POLICY` | `never`, `on_success`, or `always` | `on_success` |
+| `RNINJA_CACHE_PULL_POLICY` | `always`, `on_miss`, or `never` | `always` |
+| `RNINJA_CACHE_CONNECT_TIMEOUT` | Remote connection timeout, in seconds | `5` |
+| `RNINJA_CACHE_REQUEST_TIMEOUT` | Remote request timeout, in seconds | `30` |
+| `RNINJA_CACHE_MAX_CONCURRENT` | Maximum concurrent remote operations | `4` |
+
+For the cache server's own variables, see the
+[remote cache deployment guide](docs/remote-cache-deployment.md).
 
 ## Subtools
 
