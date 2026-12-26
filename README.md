@@ -107,7 +107,7 @@ Config files are loaded from:
 
 | Variable | Values | Default |
 |----------|--------|---------|
-| `RNINJA_CACHE_DIR` | Cache directory path | `$XDG_CACHE_HOME/rninja`, else `~/.cache/rninja` |
+| `RNINJA_CACHE_DIR` | Cache directory path | `$XDG_CACHE_HOME/rninja`, else `~/.cache/rninja`, else `.rninja-cache` in the current directory |
 | `RNINJA_CACHE_ENABLED` | `0` or `false` disables caching; anything else enables it | Enabled |
 | `RNINJA_CACHE_MODE` | `local`, `remote`, or `auto` (remote first, fall back to local). Setting a remote server and token upgrades `local` to `auto` | `local` |
 | `RNINJA_CACHE_MAX_AGE` | Maximum cache entry age, in seconds | No expiry |
