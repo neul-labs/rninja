@@ -105,12 +105,22 @@ Config files are loaded from:
 
 ### Environment Variables
 
-| Variable | Description |
-|----------|-------------|
-| `RNINJA_CACHE_DIR` | Cache directory location |
-| `RNINJA_CACHE_ENABLED` | Enable/disable caching (`0` or `1`) |
-| `RNINJA_REMOTE_URL` | Remote cache server URL |
-| `RNINJA_CACHE_MODE` | `local`, `remote`, or `both` |
+| Variable | Accepted values | Default | Description |
+|----------|-----------------|---------|-------------|
+| `RNINJA_CACHE_DIR` | path | `$XDG_CACHE_HOME/rninja` or `~/.cache/rninja` | Cache directory |
+| `RNINJA_CACHE_ENABLED` | `1`/`true` or `0`/`false` | enabled | Enable or disable caching |
+| `RNINJA_CACHE_MODE` | `local`, `remote`, `auto` | `local` (`auto` when remote is configured) | Where cache lookups go |
+| `RNINJA_CACHE_MAX_AGE` | seconds | no expiry | Maximum age of cache entries |
+| `RNINJA_CACHE_MAX_SIZE` | bytes (e.g. `1G`, `500M`) | no limit | Maximum cache size |
+| `RNINJA_CACHE_MAX_CONCURRENT` | number | `4` | Maximum concurrent remote requests |
+| `RNINJA_CACHE_CONNECT_TIMEOUT` | seconds | `5` | Remote connect timeout |
+| `RNINJA_CACHE_REQUEST_TIMEOUT` | seconds | `30` | Remote request timeout |
+| `RNINJA_CACHE_REMOTE_SERVER` | address | empty | Remote cache server address |
+| `RNINJA_CACHE_TOKEN` | token | empty | Remote cache authentication token |
+| `RNINJA_CACHE_PUSH_POLICY` | `never`, `on_success`, `always` | `on_success` | When to push results to the remote cache |
+| `RNINJA_CACHE_PULL_POLICY` | `always`, `on_miss`, `never` | `always` | When to pull results from the remote cache |
+
+Remote cache server settings use the `RNINJA_SERVER_LISTEN`, `RNINJA_SERVER_STORAGE` and `RNINJA_SERVER_MAX_SIZE` variables, defined in `src/server/config.rs`.
 
 ## Subtools
 

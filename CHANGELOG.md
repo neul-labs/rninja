@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `-d` can be repeated, `-d list` is implemented, and unknown debug modes are rejected ([#19](https://github.com/neul-labs/rninja/pull/19)).
 
 ### Fixed
+- README lists the real `RNINJA_CACHE_*` environment variables.
 - Dependent commands wait for rebuilt inputs before they are scheduled; order-only inputs no longer trigger rebuilds ([#38](https://github.com/neul-labs/rninja/pull/38)).
 - Escaped Ninja paths are parsed correctly and Windows command quoting is preserved, fixing CMake-generated Windows builds ([#34](https://github.com/neul-labs/rninja/pull/34)).
 
