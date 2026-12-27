@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- CI runs the CMake generator compatibility test.
 - `rninja-cached` reads server tokens from a file with `--tokens-file` / `RNINJA_SERVER_TOKENS_FILE` ([#29](https://github.com/neul-labs/rninja/pull/29)).
 - Daemon status reports persisted cache usage ([#32](https://github.com/neul-labs/rninja/pull/32)).
 - `rninja -t cache-gc` prints a summary and honours `--json` ([#12](https://github.com/neul-labs/rninja/pull/12)).

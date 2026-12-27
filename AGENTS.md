@@ -54,3 +54,6 @@ Docs site (MkDocs): `pip install -r documentation/requirements.txt && mkdocs ser
 - Issues labelled `agent-ready` name the files involved and have "Done when" criteria. Start there.
 - Comment on the issue to claim it, keep the PR to one issue, and say in the PR that an agent helped.
 - See `CONTRIBUTING.md` for the PR flow.
+
+
+CI runs the CMake generator compatibility test (`cmake-generator` job in `.github/workflows/ci.yml`, running `tests/generators/cmake_test.sh`).
