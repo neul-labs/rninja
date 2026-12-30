@@ -22,12 +22,11 @@ rninja -t clean
 
 # Also clean generator outputs
 rninja -t clean -g
-
-# Clean specific targets
-rninja -t clean target1 target2
 ```
 
 ### Description
+
+The `clean` tool operates on the entire build graph. Target names do not restrict which outputs it removes.
 
 Removes files that are outputs of build rules, excluding generator rules (`generator = 1`) by default. Pass `-g` to include generator outputs; this can remove `build.ninja` itself. The build logs (`.ninja_log` and `.ninja_deps`) are preserved. The tool prints `Cleaning... N files.`; with `-n`, it counts the files that would be removed without deleting them.
 
@@ -39,9 +38,6 @@ Removes files that are outputs of build rules, excluding generator rules (`gener
 ```bash
 # Clean regular build outputs
 rninja -t clean
-
-# Clean specific target and its dependencies
-rninja -t clean my_binary
 
 # Clean then rebuild
 rninja -t clean && rninja
