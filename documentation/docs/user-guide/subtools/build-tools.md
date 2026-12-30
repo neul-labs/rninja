@@ -17,8 +17,11 @@ Remove built files.
 ### Usage
 
 ```bash
-# Clean all outputs
+# Clean regular build outputs
 rninja -t clean
+
+# Also clean generator outputs
+rninja -t clean -g
 
 # Clean specific targets
 rninja -t clean target1 target2
@@ -26,7 +29,7 @@ rninja -t clean target1 target2
 
 ### Description
 
-Removes all files that are outputs of build rules. This is equivalent to deleting object files, executables, and other generated files.
+Removes files that are outputs of build rules, excluding generator rules (`generator = 1`) by default. Pass `-g` to include generator outputs; this can remove `build.ninja` itself. The build logs (`.ninja_log` and `.ninja_deps`) are preserved. The tool prints `Cleaning... N files.`; with `-n`, it counts the files that would be removed without deleting them.
 
 !!! note "Cache Preserved"
     `clean` removes output files but preserves the cache. Rebuilding will restore cached artifacts.
@@ -34,7 +37,7 @@ Removes all files that are outputs of build rules. This is equivalent to deletin
 ### Examples
 
 ```bash
-# Clean everything
+# Clean regular build outputs
 rninja -t clean
 
 # Clean specific target and its dependencies

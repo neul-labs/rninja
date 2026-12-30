@@ -33,6 +33,9 @@ fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+    if cli.clean_generators && cli.tool.as_deref() != Some("clean") {
+        anyhow::bail!("-g is only supported with -t clean");
+    }
 
     match cli.debug_request() {
         Ok(cli::DebugRequest::List) => {
@@ -216,11 +219,14 @@ fn run_tool(tool: &str, cli: &Cli, graph_options: graph::GraphOptions) -> Result
             let graph = load_graph(&manifest, graph_options)?;
 
             let mut removed = 0;
-            for output in graph.outputs() {
-                let path = std::path::Path::new(output);
+            for node in graph.nodes().filter(|node| !node.is_source) {
+                if node.generator && !cli.clean_generators {
+                    continue;
+                }
+                let path = std::path::Path::new(&node.path);
                 if path.exists() {
                     if cli.verbose {
-                        println!("Remove {}", output);
+                        println!("Remove {}", node.path);
                     }
                     if !cli.dry_run {
                         std::fs::remove_file(path)?;
@@ -229,16 +235,7 @@ fn run_tool(tool: &str, cli: &Cli, graph_options: graph::GraphOptions) -> Result
                 }
             }
 
-            // Also clean .ninja_log and .ninja_deps if they exist
-            for log_file in &[".ninja_log", ".ninja_deps"] {
-                let path = std::path::Path::new(log_file);
-                if path.exists() && !cli.dry_run {
-                    std::fs::remove_file(path)?;
-                    removed += 1;
-                }
-            }
-
-            println!("Removed {} files", removed);
+            println!("Cleaning... {} files.", removed);
         }
         "targets" => {
             if let Some(dir) = &cli.dir {
