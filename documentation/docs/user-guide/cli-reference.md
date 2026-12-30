@@ -29,12 +29,13 @@ rninja is a drop-in replacement for Ninja with built-in caching. It reads `build
 
 Run N jobs in parallel.
 
-- `0` = use all available CPU cores (default)
+- Omit `-j` to use the CPU count (default)
+- `0` allows unlimited parallel jobs
 - Any positive integer limits parallelism
 
 ```bash
 rninja -j8      # 8 parallel jobs
-rninja -j0      # all cores
+rninja -j0      # unlimited parallel jobs
 rninja -j1      # sequential
 ```
 

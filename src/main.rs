@@ -21,6 +21,7 @@ mod trace;
 use anyhow::Result;
 use clap::Parser;
 use std::collections::HashMap;
+use tokio::sync::Semaphore;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::cli::Cli;
@@ -92,6 +93,14 @@ fn load_graph(manifest: &parser::Manifest, options: graph::GraphOptions) -> Resu
     Ok(graph)
 }
 
+fn job_parallelism(jobs: Option<usize>) -> usize {
+    match jobs {
+        Some(0) => Semaphore::MAX_PERMITS,
+        Some(n) => n,
+        None => num_cpus::get(),
+    }
+}
+
 fn run_build(cli: &Cli, graph_options: graph::GraphOptions) -> Result<()> {
     // Change to build directory if specified
     let build_dir = if let Some(dir) = &cli.dir {
@@ -142,7 +151,7 @@ fn run_build(cli: &Cli, graph_options: graph::GraphOptions) -> Result<()> {
 
     // Create executor and run
     let executor = executor::Executor::new(executor::Config {
-        parallelism: cli.jobs.unwrap_or_else(num_cpus::get),
+        parallelism: job_parallelism(cli.jobs),
         dry_run: cli.dry_run,
         verbose: cli.verbose,
         keep_going: cli.keep_going,
@@ -636,6 +645,18 @@ fn expand_variables(input: &str, variables: &HashMap<String, String>) -> String 
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_explicit_zero_means_unlimited_jobs() {
+        assert_eq!(job_parallelism(Some(0)), Semaphore::MAX_PERMITS);
+        assert_eq!(job_parallelism(Some(4)), 4);
+        assert_eq!(job_parallelism(None), num_cpus::get());
+    }
 }
 
 #[cfg(test)]
