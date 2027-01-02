@@ -362,9 +362,24 @@ fn quick_uptodate_check_sequential(
                 }
             }
         }
+
+        if depfile_deps_dirty(node, output_path) {
+            return false;
+        }
     }
 
     true
+}
+
+/// Whether the headers recorded in `node`'s depfile make it dirty
+fn depfile_deps_dirty(node: &crate::graph::Node, output: &Path) -> bool {
+    if node.depfile.is_empty() {
+        return false;
+    }
+    match output.metadata().and_then(|m| m.modified()) {
+        Ok(output_mtime) => node.discovered_dep_dirty(output_mtime).is_some(),
+        Err(_) => true,
+    }
 }
 
 /// Parallel up-to-date check for large builds
@@ -413,6 +428,10 @@ fn quick_uptodate_check_parallel(
                     return false;
                 }
             }
+        }
+
+        if depfile_deps_dirty(node, Path::new(output)) {
+            return false;
         }
     }
 

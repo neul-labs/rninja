@@ -1,6 +1,6 @@
 mod node;
 
-pub use node::Node;
+pub use node::{DiscoveredDirty, Node};
 
 use crate::error::GraphError;
 use crate::parser::{Build, Manifest, Rule};
