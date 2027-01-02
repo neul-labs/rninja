@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `-d` can be repeated, `-d list` is implemented, and unknown debug modes are rejected ([#19](https://github.com/neul-labs/rninja/pull/19)).
 
 ### Fixed
+- `-t clean` no longer deletes generator outputs such as `build.ninja` (use `-g`) or `.ninja_log` and `.ninja_deps`, and prints Ninja's `Cleaning... N files.`.
 - `-j 0` means unlimited jobs, as documented, instead of panicking.
 - README lists the real `RNINJA_CACHE_*` environment variables.
 - Dependent commands wait for rebuilt inputs before they are scheduled; order-only inputs no longer trigger rebuilds ([#38](https://github.com/neul-labs/rninja/pull/38)).

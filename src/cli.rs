@@ -47,6 +47,10 @@ pub struct Cli {
     #[arg(short = 't', long = "tool", value_name = "TOOL")]
     pub tool: Option<String>,
 
+    /// Include generator outputs when running the clean tool.
+    #[arg(short = 'g', requires = "tool", hide = true)]
+    pub clean_generators: bool,
+
     /// Adjust warnings, can be repeated (use -w list to list flags)
     #[arg(short = 'w', value_name = "FLAG")]
     pub warnings: Vec<String>,

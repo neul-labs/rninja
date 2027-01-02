@@ -98,7 +98,8 @@ rninja [OPTIONS] [TARGETS...]
 ### Build Management
 
 ```bash
-rninja -t clean [TARGETS]     # Remove build outputs
+rninja -t clean               # Remove non-generator build outputs
+rninja -t clean -g            # Include generator outputs (may remove build.ninja)
 rninja -t cleandead           # Remove stale outputs
 rninja -t restat [FILES]      # Update file timestamps in log
 rninja -t recompact           # Compact .ninja_log

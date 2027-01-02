@@ -27,6 +27,7 @@ at the repository root - this page mirrors it for navigability.
 - `-d` can be repeated, `-d list` is implemented, and unknown debug modes are rejected ([#19](https://github.com/neul-labs/rninja/pull/19)).
 
 ### Fixed
+- `-t clean` no longer deletes generator outputs such as `build.ninja` (use `-g`) or `.ninja_log` and `.ninja_deps`, and prints Ninja's `Cleaning... N files.`.
 - Dependent commands wait for rebuilt inputs before they are scheduled; order-only inputs no longer trigger rebuilds ([#38](https://github.com/neul-labs/rninja/pull/38)).
 - Escaped Ninja paths are parsed correctly and Windows command quoting is preserved, fixing CMake-generated Windows builds ([#34](https://github.com/neul-labs/rninja/pull/34)).
 
