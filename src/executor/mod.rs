@@ -394,7 +394,7 @@ impl Executor {
         } else {
             // Create a new runtime for this build
             let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(self.config.parallelism.min(num_cpus::get()))
+                .worker_threads(self.config.parallelism.min(num_cpus::get()).max(1))
                 .enable_all()
                 .build()
                 .map_err(ExecError::SpawnError)?;
