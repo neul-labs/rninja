@@ -5,7 +5,7 @@ use crate::error::ExecError;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tracing::{debug, info, warn};
 
 /// Garbage collection options
@@ -46,6 +46,31 @@ pub fn run_cache_gc(options: GcOptions, verbose: bool) -> Result<GcReport, ExecE
     gc_cache_dir(&config.cache_dir, options, verbose)
 }
 
+/// How long [`open_index`] keeps retrying while the index lock is held.
+const INDEX_LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// Open the sled index at `path`, waiting briefly if its lock is still held.
+///
+/// sled can hold its exclusive file lock for a short while after the last
+/// `Db` handle is dropped, so reopening an index in the same process right
+/// after closing it can fail with "could not acquire lock". Retry that error
+/// for up to [`INDEX_LOCK_WAIT`] before giving up; any other error, or a lock
+/// that stays held (for example by a running daemon), is returned as is.
+fn open_index(path: &std::path::Path) -> sled::Result<sled::Db> {
+    let deadline = Instant::now() + INDEX_LOCK_WAIT;
+    loop {
+        match sled::open(path) {
+            Err(sled::Error::Io(e))
+                if e.to_string().contains("could not acquire lock")
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Run cache garbage collection on the cache rooted at `cache_dir`.
 fn gc_cache_dir(
     cache_dir: &std::path::Path,
@@ -61,7 +86,7 @@ fn gc_cache_dir(
     }
 
     let db_path = cache_dir.join("index");
-    let db = sled::open(&db_path).map_err(|e| {
+    let db = open_index(&db_path).map_err(|e| {
         ExecError::SpawnError(std::io::Error::other(format!(
             "failed to open cache db: {}",
             e
@@ -406,7 +431,7 @@ mod gc_tests {
     /// blobs and one orphan blob that no entry references.
     fn sample_cache() -> TempDir {
         let tmp = TempDir::new().unwrap();
-        let db = sled::open(tmp.path().join("index")).unwrap();
+        let db = open_index(&tmp.path().join("index")).unwrap();
         for (key, hash, age) in [
             ("fresh1", "aa11", 1),
             ("fresh2", "bb22", 2),
@@ -423,11 +448,28 @@ mod gc_tests {
     }
 
     fn keys(cache_dir: &Path) -> Vec<String> {
-        let db = sled::open(cache_dir.join("index")).unwrap();
+        let db = open_index(&cache_dir.join("index")).unwrap();
         db.iter()
             .keys()
             .map(|k| String::from_utf8(k.unwrap().to_vec()).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn open_index_waits_for_a_lock_that_is_released() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("index");
+        let held = sled::open(&path).unwrap();
+        assert!(sled::open(&path).is_err(), "index should be locked");
+
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        let reopened = open_index(&path);
+        releaser.join().unwrap();
+
+        assert!(reopened.is_ok(), "{:?}", reopened.err());
     }
 
     #[test]
